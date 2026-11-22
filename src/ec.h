@@ -89,7 +89,7 @@ struct ec_field_point : point<bigint> {
         }
         bigint temp1;
         if (q.y != 0) {
-            temp1 = (q.y - ec.p) %= ec.p;
+            temp1 = (q.y - ec.p) % ec.p;
         }
         if (y == temp1 && x == q.x) {
             return {ec};
