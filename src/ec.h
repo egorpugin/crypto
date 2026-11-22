@@ -81,27 +81,25 @@ struct ec_field_point : point<bigint> {
         if (q == 0) {
             return *this;
         }
+        if (*this == q) {
+            return double_();
+        }
+        if (x == q.x) {
+            return {ec};
+        }
         bigint temp1;
         if (q.y != 0) {
-            temp1 = (q.y - ec.p);
-            temp1 %= ec.p;
+            temp1 = (q.y - ec.p) %= ec.p;
         }
         if (y == temp1 && x == q.x) {
             return {ec};
         }
-        if (*this == q) {
-            return double_();
-        }
-        bigint temp = q.x - x;
-        temp %= ec.p;
+        bigint temp = (q.x - x) % ec.p;
         mpz_invert(temp, temp, ec.p);
-        bigint slope = (q.y - y) * temp;
-        slope %= ec.p;
+        bigint slope = (q.y - y) * temp % ec.p;
         ec_field_point r{ec};
-        r.x = slope * slope - x - q.x;
-        r.x %= ec.p;
-        r.y = slope * (x - r.x) - y;
-        r.y %= ec.p;
+        r.x = (slope * slope - x - q.x) % ec.p;
+        r.y = (slope * (x - r.x) - y) % ec.p;
         return r;
     }
     /*ec_field_point double_() const
