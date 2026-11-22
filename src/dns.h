@@ -568,6 +568,9 @@ struct dns_cache {
 auto &get_default_dns() {
     static dns_cache<dns_resolver> serv{
         //"178.208.90.175",
+#ifndef CI_TESTS
+        "192.168.1.1",
+#endif
         "8.8.8.8", "8.8.4.4", "1.1.1.1"
     };
     return serv;

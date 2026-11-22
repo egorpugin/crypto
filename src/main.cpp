@@ -3300,7 +3300,7 @@ void test_tls() {
         try {
             t.run();
 #ifndef CI_TESTS
-            std::cout << "ok" << "\n";
+            //std::cout << "ok" << "\n";
 #endif
             cmp_base(0, 0, loc);
         } catch (std::exception &e) {
