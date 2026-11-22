@@ -16,9 +16,9 @@
 
 namespace crypto {
 
-auto get_random_secure_bytes(u8 *p, size_t len) {
+auto get_random_secure_bytes(auto *p, size_t len) {
 #ifdef _WIN32
-    if (!BCRYPT_SUCCESS(BCryptGenRandom(0, p, len, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(0, (u8*)p, len, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
         throw std::runtime_error{"cannot get random bytes"};
     }
 #else
@@ -42,7 +42,7 @@ void get_random_secure_bytes(u8 (&v)[N]) {
     get_random_secure_bytes(v, N);
 }
 void get_random_secure_bytes(auto &v) {
-    get_random_secure_bytes((u8*)v.data(), v.size());
+    get_random_secure_bytes(v.data(), v.size());
 }
 
 } // namespace crypto
