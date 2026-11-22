@@ -88,6 +88,10 @@ struct jwt {
         return *this;
     }
     bool verify(auto h, auto &&...args) {
+        std::string_view alg = header["alg"];
+        if (h.name() != alg) {
+            throw std::runtime_error{"mismatched alg"};
+        }
         return h.verify(concat(), signature, args...);
     }
 
