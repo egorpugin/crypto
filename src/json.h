@@ -188,6 +188,9 @@ struct json_raw {
     operator std::string() const {
         return std::string{std::get<string_type>(std::get<simple_value>(value))};
     }
+    operator std::string_view() const requires (Owning) {
+        return std::get<string_type>(std::get<simple_value>(value));
+    }
     operator int64_t() const {
         return std::get<int64_t>(std::get<simple_value>(value));
     }
