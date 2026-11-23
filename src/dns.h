@@ -136,11 +136,11 @@ struct dns_packet {
             p->length = qname.size();
             memcpy(p->name, qname.data(), p->length);
         }
-        auto &labels_end(dns_packet &p) {
-            return *(end_type *)p.labels((uint8_t *)this, [](auto){});
+        auto &labels_end(dns_packet &p, auto &&packet_sz) {
+            return *(end_type *)p.labels((uint8_t *)this, packet_sz, [](auto){});
         }
-        auto end(dns_packet &p) {
-            auto qe = (uint8_t *)&labels_end(p);
+        auto end(dns_packet &p, auto &&packet_sz) {
+            auto qe = (uint8_t *)&labels_end(p, packet_sz);
             qe += sizeof(question_type::end_type);
             return (uint8_t *)qe;
         }
@@ -166,7 +166,7 @@ struct dns_packet {
         p += sizeof(h);
         return *(question_type *)p;
     }
-    void set_question(std::string_view qname, uint16_t qtype, uint16_t qclass) {
+    void set_question(std::string_view qname, uint16_t qtype, uint16_t qclass, auto &&packet_sz) {
         for (auto &&[b,e] : std::views::split(qname, "."sv)) {
             std::string_view sv{b, e};
             if (sv.size() > 64) {
@@ -174,13 +174,13 @@ struct dns_packet {
             }
             question().add_qname(sv);
         }
-        question().labels_end(*this).qtype = qtype;
-        question().labels_end(*this).qclass = qclass;
+        question().labels_end(*this, packet_sz).qtype = qtype;
+        question().labels_end(*this, packet_sz).qclass = qclass;
         ++h.qdcount;
     }
-    auto string_at(auto &&start) {
+    auto string_at(auto &&start, auto &&packet_sz) {
         std::string s;
-        for (auto &l : labels(start)) {
+        for (auto &l : labels(start, packet_sz)) {
             s += l;
             s += ".";
         }
@@ -194,16 +194,23 @@ struct dns_packet {
         }
         return s;
     }
-    auto labels(auto &&start) {
+    auto labels(auto &&start, auto &&packet_sz) {
         std::vector<std::string_view> r;
-        start = labels(start, [&](auto sv) {r.push_back(sv);});
+        start = labels(start, packet_sz, [&](auto sv) {r.push_back(sv);});
         return r;
     }
-    uint8_t *labels(uint8_t *start, auto &&f) {
-        again:
+    uint8_t *labels(uint8_t *start, auto &&packet_sz, auto &&f) {
+    again:
+        if (out_of_packet(start, packet_sz)) {
+            throw std::runtime_error{"bad dns packet"};
+        }
         if (*start >= 64) {
             auto &ptr = *(pointer*)start;
-            auto labs = labels((uint8_t *)&h + ptr.offset());
+            auto new_offset = (uint8_t *)&h + ptr.offset();
+            if (new_offset == start) {
+                throw std::runtime_error{"dns pointer loop"};
+            }
+            auto labs = labels(new_offset, packet_sz);
             for (auto &&l : labs) {
                 f(l);
             }
@@ -218,6 +225,9 @@ struct dns_packet {
             goto again;
         }
         return start;
+    }
+    bool out_of_packet(auto *p, auto &&packet_sz) const {
+        return (u8*)p - (u8*)this >= packet_sz;
     }
 
     struct base {
@@ -271,12 +281,12 @@ struct dns_packet {
         std::map<svc_param_key_type, std::string> svc_params;
     };
     using record_type = std::variant<a, cname, mx, txt, aaaa, https>;
-    auto answers() {
+    auto answers(auto &&packet_sz) {
         std::vector<record_type> results;
-        auto p = question().end(*this);
+        auto p = question().end(*this, packet_sz);
         uint16_t nres = h.ancount;
         while (nres--) {
-            auto name = string_at(p);
+            auto name = string_at(p, packet_sz);
             auto &res = *(resource::resource_end*)p;
             p += sizeof(res);
 
@@ -311,7 +321,7 @@ struct dns_packet {
                 cname r;
                 r.ttl = res.ttl;
                 r.name = std::move(name);
-                r.cname = string_at(p);
+                r.cname = string_at(p, packet_sz);
                 results.push_back(r);
                 break;
             }
@@ -326,7 +336,7 @@ struct dns_packet {
                 r.ttl = res.ttl;
                 r.preference = *(uint16_t*)p;
                 p += sizeof(r.preference);
-                r.exchange_host = string_at(p);
+                r.exchange_host = string_at(p, packet_sz);
                 results.push_back(r);
                 break;
             }
@@ -336,7 +346,7 @@ struct dns_packet {
                 r.ttl = res.ttl;
                 r.svc_priority = *(uint16_t *)p;
                 p += sizeof(r.svc_priority);
-                r.target_name = string_at(p);
+                r.target_name = string_at(p, packet_sz);
                 be<uint16_t> key, len;
                 next:
                 key = *(uint16_t *)p;
@@ -370,8 +380,8 @@ struct dns_packet {
         return results;
     }
 
-    size_t size() {
-        return question().end(*this) - (uint8_t*)&h;
+    size_t size(auto &&packet_sz) {
+        return question().end(*this, packet_sz) - (uint8_t*)&h;
     }
 };
 
@@ -437,7 +447,7 @@ struct dns_resolver {
         throw std::runtime_error{ std::format("server not found: {}", domain) };
     }
 
-    static void parse_response(auto &results, dns_packet &q, dns_packet &a) {
+    static void parse_response(auto &results, dns_packet &q, dns_packet &a, auto &&asz) {
         if (a.h.zeros || a.h.qr == 0) {
             return;
         }
@@ -458,15 +468,15 @@ struct dns_resolver {
         };
         switch (a.h.rcode) {
         case no_error:
-            results = a.answers();
+            results = a.answers(asz);
             break;
         case query_format_error:
             throw std::runtime_error{ "bad request" };
         }
     }
-    static auto parse_response(dns_packet &q, dns_packet &a) {
+    static auto parse_response(dns_packet &q, dns_packet &a, auto &&asz) {
         results_type results;
-        parse_response(results, q, a);
+        parse_response(results, q, a, asz);
         return results;
     }
 
@@ -483,12 +493,12 @@ private:
         if (sizeof(q) + domain.size() > sizeof(bq)) {
             throw std::runtime_error{"too long query"};
         }
-        q.set_question(domain, type, class_);
-        co_await s.async_send_to(e, bytes_concept{bq, q.size()});
+        q.set_question(domain, type, class_, udp_packet_max_size);
+        co_await s.async_send_to(e, bytes_concept{bq, q.size(udp_packet_max_size)});
         //boost::asio::system_timer dt{ ex, std::chrono::seconds{2} };
         //co_await(s.async_receive_from(boost::asio::buffer(ba), e, boost::asio::use_awaitable) || dt.async_wait(boost::asio::use_awaitable));
-        co_await s.async_receive_from(e, bytes_concept{ba});
-        parse_response(results, q, *(dns_packet *)ba);
+        auto asz = co_await s.async_receive_from(e, bytes_concept{ba});
+        parse_response(results, q, *(dns_packet *)ba, asz);
     }
 };
 
