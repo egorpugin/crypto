@@ -28,6 +28,7 @@ auto get_random_secure_bytes(auto *p, size_t len) {
             throw std::runtime_error{"cannot get entropy"};
         }
         len -= l;
+        p += l;
     }
 #endif
 }
