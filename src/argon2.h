@@ -31,6 +31,11 @@ struct argon2 {
     auto operator()() {
         constexpr u32 v{0x13}; // current version v1.3
 
+        // remove and let user define everything?
+        if (t == 0) {
+            throw std::runtime_error{"argon2: bad t"};
+        }
+
         hash_type b;
         auto add = [&](auto &&v) {
             b.update((u8 *)&v, sizeof(v));
