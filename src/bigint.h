@@ -286,7 +286,7 @@ struct bigint {
     }
 };
 
-auto operator""_bi(const char *p, size_t len) {
+inline auto operator""_bi(const char *p, size_t len) {
     return bigint{p};
 }
 
@@ -323,7 +323,7 @@ auto bytes_to_string(auto &&bytes) {
     return s;
 }
 
-std::ostream &operator<<(std::ostream &o, const bigint &v) {
+inline std::ostream &operator<<(std::ostream &o, const bigint &v) {
     auto size = 1;
     auto nail = 0;
     auto numb = 8 * size - nail;

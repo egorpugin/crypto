@@ -575,7 +575,7 @@ struct dns_cache {
     }
 };
 
-auto &get_default_dns() {
+inline auto &get_default_dns() {
     static dns_cache<dns_resolver> serv{
         //"178.208.90.175",
 #ifndef CI_TESTS

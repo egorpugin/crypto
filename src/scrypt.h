@@ -8,7 +8,7 @@
 
 namespace crypto {
 
-void scryptBlockMix(u8 *B, u8 *out, int r) {
+inline void scryptBlockMix(u8 *B, u8 *out, int r) {
     constexpr auto block_size = 64;
 
     u8 X[block_size];
@@ -23,7 +23,7 @@ void scryptBlockMix(u8 *B, u8 *out, int r) {
     }
     memcpy(out, Y.data(), Y.size());
 }
-void scryptROMix(bytes_concept B, bytes_concept out, int r, int N) {
+inline void scryptROMix(bytes_concept B, bytes_concept out, int r, int N) {
     auto sz = B.size();
     std::vector<u8> X(sz);
     memcpy(X.data(), B.data(), sz);
@@ -41,7 +41,7 @@ void scryptROMix(bytes_concept B, bytes_concept out, int r, int N) {
     }
     memcpy(out.data(), X.data(), sz);
 }
-auto scrypt(bytes_concept password, bytes_concept salt, int N, int r, int p, int dklen) {
+inline auto scrypt(bytes_concept password, bytes_concept salt, int N, int r, int p, int dklen) {
     auto B = pbkdf2<sha2<256>>(password, salt, 1, p * 128 * r);
     for (int i = 0; i < p; ++i) {
         std::span<u8> part(B.data() + i * 128 * r, 128 * r);
@@ -50,7 +50,7 @@ auto scrypt(bytes_concept password, bytes_concept salt, int N, int r, int p, int
     return pbkdf2<sha2<256>>(password, B, 1, dklen);
 }
 
-struct scrypt__ {
+static struct scrypt__ {
     static inline constexpr auto block_size = 64;
 
     int N, r, p;

@@ -13,11 +13,11 @@ namespace crypto {
 
 namespace slh_dsa_detail {
 
-auto rev8_be32(u32 x) {
+inline auto rev8_be32(u32 x) {
     return std::byteswap(x);
 }
 
-u64 slh_toint(const u8 *x, unsigned n) {
+inline u64 slh_toint(const u8 *x, unsigned n) {
     unsigned i;
     u64 t;
 
@@ -30,7 +30,7 @@ u64 slh_toint(const u8 *x, unsigned n) {
     }
     return t;
 }
-void slh_tobyte(u8 *x, u64 t, unsigned n) {
+inline void slh_tobyte(u8 *x, u64 t, unsigned n) {
     unsigned i;
 
     if (n == 0)
@@ -42,7 +42,7 @@ void slh_tobyte(u8 *x, u64 t, unsigned n) {
     x[0] = (u8)t;
 }
 
-size_t base_2b(u32 *v, const u8 *x, u32 b, size_t v_len) {
+inline size_t base_2b(u32 *v, const u8 *x, u32 b, size_t v_len) {
     size_t i, j;
     u32 l, t, m;
 
@@ -60,7 +60,7 @@ size_t base_2b(u32 *v, const u8 *x, u32 b, size_t v_len) {
     }
     return j;
 }
-size_t base_16(u32 *v, const u8 *x, int v_len) {
+inline size_t base_16(u32 *v, const u8 *x, int v_len) {
     int i, j, l, t;
 
     j = 0;

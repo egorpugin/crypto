@@ -31,7 +31,7 @@ auto get_random_secure_bytes(auto *p, size_t len) {
     }
 #endif
 }
-auto get_random_secure_bytes(unsigned n) {
+inline auto get_random_secure_bytes(unsigned n) {
     std::vector<u8> v;
     v.resize(n);
     get_random_secure_bytes(v.data(), n);

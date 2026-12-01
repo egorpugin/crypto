@@ -7,7 +7,7 @@ namespace crypto {
 
 namespace ec::curve448 {
 
-array_little<56> x448(bigint k, bigint u) {
+inline array_little<56> x448(bigint k, bigint u) {
     static auto p = []() {
         bigint two{2};
         return two.pow(448) - two.pow(224) - 1;

@@ -30,7 +30,7 @@ void salsa_chacha_block(auto &&f, u32 *in, u32 *out, int num_rounds) {
 		out[i] = x[i] + in[i];
     }
 }
-void salsa_block(u32 *in, u32 *out, int num_rounds = 20) {
+inline void salsa_block(u32 *in, u32 *out, int num_rounds = 20) {
     constexpr salsa_chacha_index idx{{
          0,  4,  8, 12,
          5,  9, 13,  1,
@@ -50,7 +50,7 @@ void salsa_block(u32 *in, u32 *out, int num_rounds = 20) {
     };
     salsa_chacha_block<idx>(f, in, out, num_rounds);
 }
-void chacha_block(u32 *in, u32 *out, int num_rounds) {
+inline void chacha_block(u32 *in, u32 *out, int num_rounds) {
     constexpr salsa_chacha_index idx{{
         0, 4, 8, 12,
         1, 5, 9, 13,

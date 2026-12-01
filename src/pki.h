@@ -229,7 +229,7 @@ struct public_key_infrastructure {
     }
 };
 
-auto make_certificate() {
+inline auto make_certificate() {
 }
 
 }

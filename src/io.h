@@ -7,7 +7,7 @@
 namespace crypto {
 
 // helpers?
-auto read_file(const std::filesystem::path &fn) {
+inline auto read_file(const std::filesystem::path &fn) {
     if (!std::filesystem::exists(fn)) {
         throw std::runtime_error{ "file does not exist: " + fn.string() };
     }
@@ -27,7 +27,7 @@ void write_file(const std::filesystem::path &fn, auto &&s) {
     }
 }
 
-auto &default_io_context() {
+inline auto &default_io_context() {
     static executor ctx;
     return ctx;
 }

@@ -113,7 +113,7 @@ private:
     }
 };
 
-auto operator""_jwt(const char *s, size_t len) {
+inline auto operator""_jwt(const char *s, size_t len) {
     return jwt{std::string_view{s,len}};
 }
 

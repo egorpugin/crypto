@@ -346,7 +346,7 @@ inline void print_buffer(auto &&name, auto &&buffer) {
     std::cout << print_buffer(buffer) << "\n";
 }
 
-std::ostream &operator<<(std::ostream &o, const bytes_concept &b) {
+inline std::ostream &operator<<(std::ostream &o, const bytes_concept &b) {
     return o << print_buffer(b);
 }
 
@@ -504,11 +504,11 @@ auto str2bytes(auto &&in) {
     std::reverse(s.begin(), s.end());
     return s;
 }
-auto operator""_sb(const char *in, size_t len) {
+inline auto operator""_sb(const char *in, size_t len) {
     std::vector<u8> s{in, in + len};
     return str2bytes(s);
 }
-auto operator""_sw(const char *in, size_t len) {
+inline auto operator""_sw(const char *in, size_t len) {
     std::string s{in, in + len};
     return crypto::byteswap(str2bytes(s));
 }

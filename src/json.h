@@ -387,7 +387,7 @@ struct json_raw {
 
 using json = json_raw<true, false>;
 
-auto operator""_json(const char *s, size_t len) {
+inline auto operator""_json(const char *s, size_t len) {
     //return json_raw<false, true>::parse(s);
     return json::parse(s);
 }

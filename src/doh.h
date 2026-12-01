@@ -45,7 +45,7 @@ struct dns_over_http {
     }
 };
 
-auto &get_default_doh() {
+inline auto &get_default_doh() {
     static dns_cache<dns_over_http> serv{
         "https://cloudflare-dns.com/dns-query",
         "https://wikimedia-dns.org/dns-query",
