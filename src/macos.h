@@ -187,6 +187,9 @@ struct endpoint {
         addr.sin_family = AF_INET;
         addr.sin_port = htons(port);
     }
+
+    bool operator==(const endpoint &e) const {return memcmp(&addr, &e.addr, addrlen) == 0;}
+    auto operator<=>(const endpoint &e) const {return memcmp(&addr, &e.addr, addrlen) <=> 0;}
 };
 
 struct io_callback : executor::callback {
@@ -358,6 +361,13 @@ struct udp_socket : socket {
 
     udp_socket(executor &e) : socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), ex{ e } {
         set_nonblocking();
+    }
+    udp_socket(executor &e, const endpoint &ep) : socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), ex{e} {
+        set_nonblocking();
+
+        if (::bind(s, (struct sockaddr*)&ep.addr, ep.addrlen) == -1) {
+            throw std::runtime_error{ std::format("cannot bind") };
+        }
     }
     void open() {
     }
