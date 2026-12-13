@@ -47,7 +47,7 @@ struct x509 {
     asn1 a;
 
     //x509(asn1 a) : a{a} {}
-    x509(std::string_view a) : a{a} {}
+    x509(bytes_concept a) : a{a} {}
 
     template <typename T>
     auto get_tbs_field(auto f, auto && ... subfields) {
@@ -115,6 +115,7 @@ struct x509_storage {
             };
             return decode_time(0) <= now && now <= decode_time(1);
         }
+        operator x509() const {return data;}
     };
 
     std::map<issuer_type, std::map<keyid_type, std::vector<value>>> index;
@@ -203,6 +204,99 @@ struct x509_storage {
         return p;
     }
 
+    static bool check_signature(asn1 current_cert, x509 issuer_cert) {
+        auto [cert_raw,cert_start] = current_cert.get_raw(x509::main, x509::tbs_certificate);
+        asn1_sequence cert{cert_raw.subspan(cert_start)}; // tbsCertificate
+
+        auto alg = current_cert.get<asn1_oid>(x509::main, x509::certificate_signature_algorithm, 0);
+        auto sig = current_cert.get<asn1_bit_string>(x509::main, x509::certificate_signature).data.subspan(1);
+
+        auto pubk_info = issuer_cert.get_tbs_field<asn1_sequence>(x509::subject_public_key_info);
+        auto issuer_pubkey = pubk_info.get<asn1_bit_string>(x509::subject_public_key);
+        auto issuer_pubkey_data = issuer_pubkey.data.subspan(1);
+
+        auto rsa_sha2 = [&]<auto Bits>() {
+            auto pubk = rsa::public_key::load_raw(issuer_pubkey_data);
+            return pubk.verify_pkcs1<Bits>(cert_raw, sig);
+        };
+        auto ecdsa_sha2 = [&]<auto Bits>() {
+            auto curve = pubk_info.get<asn1_oid>(0, 1);
+
+            auto r = asn1_sequence{sig}.get<asn1_integer>(0,0).data;
+            auto s = asn1_sequence{sig}.get<asn1_integer>(0,1).data;
+
+            auto h = sha2<Bits>::digest(cert_raw);
+
+            auto f = [&]<typename Curve>(Curve **) {
+                return Curve::verify(h, issuer_pubkey_data, r, s);
+            };
+
+            if (curve == oid::prime256v1) {
+                return f((ec::secp256r1 **)nullptr);
+            } else if (curve == oid::secp384r1) {
+                return f((ec::secp384r1 **)nullptr);
+            } else {
+                string s = curve;
+                throw std::runtime_error{"curve is not impl: " + s};
+            }
+            return false;
+        };
+
+        if (0) {
+        } else if (alg == oid::sha256WithRSAEncryption) {
+            return rsa_sha2.template operator()<256>();
+        } else if (alg == oid::sha384WithRSAEncryption) {
+            return rsa_sha2.template operator()<384>();
+        } else if (alg == oid::sha512WithRSAEncryption) {
+            return rsa_sha2.template operator()<512>();
+        } else if (alg == oid::ecdsa_with_SHA256) {
+            return ecdsa_sha2.template operator()<256>();
+        } else if (alg == oid::ecdsa_with_SHA384) {
+            return ecdsa_sha2.template operator()<384>();
+        } else if (alg == oid::ecdsa_with_SHA512) {
+            return ecdsa_sha2.template operator()<512>();
+        } else if (alg == oid::gost2012Signature256) {
+            auto param_set = pubk_info.get<asn1_oid>(0, 1, 0);
+
+            auto f = [&](auto &&c) {
+                auto pubk = asn1{issuer_pubkey_data}.get<asn1_octet_string>().data;
+                auto h = streebog<256>::digest(cert_raw);
+                std::vector<u8> h2{std::from_range, h | std::views::reverse};
+                return c.verify(h2, pubk, sig);
+            };
+
+            if (param_set == oid::gost_r34102001_param_set_a) {
+                return f(ec::gost::r34102001::ec256a{});
+            } else {
+                string s = param_set;
+                throw std::runtime_error{"param set is not impl: " + s};
+            }
+        } else if (alg == oid::gost2012Signature512) {
+            throw std::runtime_error{"gost2012Signature512 is not impl"};
+        } else if (alg == oid::sm2sm3) {
+            auto r = asn1_sequence{sig}.get<asn1_integer>(0,0).data;
+            auto s = asn1_sequence{sig}.get<asn1_integer>(0,1).data;
+            if (!(0
+                || ec::sm2::verify<sm3>("1234567812345678"sv, cert_raw, issuer_pubkey_data, r, s)
+                || ec::sm2::verify<sm3>(""sv, cert_raw, issuer_pubkey_data, r, s) // test certs only?
+                // rfc8998
+                // In practice, the SM2 identifier used in a certificate signature
+                // depends on the certificate authority (CA) who signs that certificate.
+                // CAs may choose values other than the ones mentioned above.
+                // Implementations of this document SHOULD confirm this information by
+                // themselves.
+                )) {
+                throw std::runtime_error{"bad signature sm2sm3"};
+            }
+            return true;
+        } else {
+            string s = alg;
+            std::cerr << "unknown x509::signature_algorithm: " << s << "\n";
+            throw std::runtime_error{"unknown x509::signature_algorithm"};
+        }
+        return false;
+    }
+
     // TODO: add enum with error codes? (success, no_cert_in_chain (not found) etc.)
     bool verify(auto &&trusted_storage, auto &&in_data, const time_point &now) {
         auto &v = add(in_data);
@@ -218,9 +312,26 @@ struct x509_storage {
         auto root_cert = issuer == subject;
         if (root_cert) {
             // TODO: check signature. input cert must have same public key and valid sig
-            if (!trusted_storage.index[issuer][get_subject_keyid(v.data)].empty()) {
-                v.trusted = true;
-                return v.is_valid(now);
+            auto &certs = trusted_storage.index[issuer][get_subject_keyid(v.data)];
+            if (!certs.empty()) {
+                x509 cs{current_cert};
+                auto pubk_info = cs.get_tbs_field<asn1_sequence>(x509::subject_public_key_info);
+                auto this_pubkey = pubk_info.get<asn1_bit_string>(x509::subject_public_key);
+                auto this_pubkey_data = this_pubkey.data.subspan(1);
+
+                for (auto &&c : certs) {
+                    x509 issuer_cert{c};
+                    auto pubk_info = issuer_cert.get_tbs_field<asn1_sequence>(x509::subject_public_key_info);
+                    auto issuer_pubkey = pubk_info.get<asn1_bit_string>(x509::subject_public_key);
+                    auto issuer_pubkey_data = issuer_pubkey.data.subspan(1);
+
+                    if (this_pubkey_data == issuer_pubkey_data) {
+                        if (check_signature(current_cert, certs[0].data)) {
+                            v.trusted = true;
+                            return v.is_valid(now);
+                        }
+                    }
+                }
             }
             return false;
         }
@@ -247,110 +358,9 @@ struct x509_storage {
                 if (issuer_cert_data.empty()) {
                     return false;
                 }
-
-                auto alg = current_cert.get<asn1_oid>(x509::main, x509::certificate_signature_algorithm, 0);
-                auto sig = current_cert.get<asn1_bit_string>(x509::main, x509::certificate_signature).data.subspan(1);
-
-                x509 issuer_cert{issuer_cert_data};
-                auto pubk_info = issuer_cert.get_tbs_field<asn1_sequence>(x509::subject_public_key_info);
-                auto issuer_pubkey = pubk_info.get<asn1_bit_string>(x509::subject_public_key);
-                auto issuer_pubkey_data = issuer_pubkey.data.subspan(1);
-
-                auto rsa_sha2 = [&]<auto Bits>() {
-                    auto pubk = rsa::public_key::load_raw(issuer_pubkey_data);
-                    if (pubk.verify_pkcs1<Bits>(cert_raw, sig)) {
-                        v.trusted = true;
-                        return v.is_valid(now);
-                    }
-                    return false;
-                };
-                auto ecdsa_sha2 = [&]<auto Bits>() {
-                    auto curve = pubk_info.get<asn1_oid>(0, 1);
-
-                    auto r = asn1_sequence{sig}.get<asn1_integer>(0,0).data;
-                    auto s = asn1_sequence{sig}.get<asn1_integer>(0,1).data;
-
-                    auto h = sha2<Bits>::digest(cert_raw);
-
-                    auto f = [&]<typename Curve>(Curve **) {
-                        if (Curve::verify(h, issuer_pubkey_data, r, s)) {
-                            v.trusted = true;
-                            return v.is_valid(now);
-                        }
-                        return false;
-                    };
-
-                    if (curve == oid::prime256v1) {
-                        if (!f((ec::secp256r1 **)nullptr)) {
-                            return false;
-                        }
-                    } else if (curve == oid::secp384r1) {
-                        if (!f((ec::secp384r1 **)nullptr)) {
-                            return false;
-                        }
-                    } else {
-                        string s = curve;
-                        throw std::runtime_error{"curve is not impl: " + s};
-                    }
-                    return true;
-                };
-
-                if (0) {
-                } else if (alg == oid::sha256WithRSAEncryption) {
-                    return rsa_sha2.template operator()<256>();
-                } else if (alg == oid::sha384WithRSAEncryption) {
-                    return rsa_sha2.template operator()<384>();
-                } else if (alg == oid::sha512WithRSAEncryption) {
-                    return rsa_sha2.template operator()<512>();
-                } else if (alg == oid::ecdsa_with_SHA256) {
-                    return ecdsa_sha2.template operator()<256>();
-                } else if (alg == oid::ecdsa_with_SHA384) {
-                    return ecdsa_sha2.template operator()<384>();
-                } else if (alg == oid::ecdsa_with_SHA512) {
-                    return ecdsa_sha2.template operator()<512>();
-                } else if (alg == oid::gost2012Signature256) {
-                    auto param_set = pubk_info.get<asn1_oid>(0, 1, 0);
-
-                    auto f = [&](auto &&c) {
-                        auto pubk = asn1{issuer_pubkey_data}.get<asn1_octet_string>().data;
-                        auto h = streebog<256>::digest(cert_raw);
-                        std::vector<u8> h2{std::from_range, h | std::views::reverse};
-                        if (c.verify(h2, pubk, sig)) {
-                            v.trusted = true;
-                            return v.is_valid(now);
-                        }
-                        return false;
-                    };
-
-                    if (param_set == oid::gost_r34102001_param_set_a) {
-                        return f(ec::gost::r34102001::ec256a{});
-                    } else {
-                        string s = param_set;
-                        throw std::runtime_error{"param set is not impl: " + s};
-                    }
-                } else if (alg == oid::gost2012Signature512) {
-                    throw std::runtime_error{"gost2012Signature512 is not impl"};
-                } else if (alg == oid::sm2sm3) {
-                    auto r = asn1_sequence{sig}.get<asn1_integer>(0,0).data;
-                    auto s = asn1_sequence{sig}.get<asn1_integer>(0,1).data;
-                    if (!(0
-                        || ec::sm2::verify<sm3>("1234567812345678"sv, cert_raw, issuer_pubkey_data, r, s)
-                        || ec::sm2::verify<sm3>(""sv, cert_raw, issuer_pubkey_data, r, s) // test certs only?
-                        // rfc8998
-                        // In practice, the SM2 identifier used in a certificate signature
-                        // depends on the certificate authority (CA) who signs that certificate.
-                        // CAs may choose values other than the ones mentioned above.
-                        // Implementations of this document SHOULD confirm this information by
-                        // themselves.
-                        )) {
-                        throw std::runtime_error{"bad signature"};
-                    }
+                if (check_signature(current_cert, issuer_cert_data)) {
                     v.trusted = true;
                     return v.is_valid(now);
-                } else {
-                    string s = alg;
-                    std::cerr << "unknown x509::signature_algorithm: " << s << "\n";
-                    throw std::runtime_error{"unknown x509::signature_algorithm"};
                 }
             } else if (auto sk = exts->get_extension(oid::old_authority_keyid)) {
                 throw std::runtime_error{"not impl"};
