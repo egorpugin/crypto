@@ -3073,6 +3073,8 @@ void test_pki() {
         s.load_der(p.certs[cakeyid2], true);
         s.add(p.certs[keyid1]);
         cmp_bool(s.verify(s, p.certs[keyid1], now));
+        cmp_bool(s.verify(s, p.certs[cakeyid1], now));
+        cmp_bool(s.verify(s, p.certs[cakeyid2], now));
     }
     {
         x509_storage s;
