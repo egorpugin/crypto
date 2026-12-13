@@ -209,6 +209,9 @@ struct endpoint {
         addr.sin_family = AF_INET;
         addr.sin_port = htons(port);
     }
+
+    bool operator==(const endpoint &e) const {return memcmp(&addr, &e.addr, addrlen) == 0;}
+    auto operator<=>(const endpoint &e) const {return memcmp(&addr, &e.addr, addrlen) <=> 0;}
 };
 
 struct io_callback : executor::callback {
@@ -236,6 +239,9 @@ struct op_awaiter {
 struct socket {
     int s;
     socket(int s) : s{ s } {
+        if (s == -1) {
+            throw std::runtime_error{ "bad socket" };
+        }
     }
     socket(int af, int type, int protocol) {
         s = ::socket(af, type, protocol);
@@ -245,6 +251,7 @@ struct socket {
     }
     ~socket() {
         close();
+        s = -1;
     }
     void close() {
         if (::close(s) == -1) {
@@ -373,6 +380,13 @@ struct udp_socket : socket {
 
     udp_socket(executor &e) : socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), ex{ e } {
         set_nonblocking();
+    }
+    udp_socket(executor &e, const endpoint &ep) : socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), ex{e} {
+        set_nonblocking();
+
+        if (::bind(s, (struct sockaddr*)&ep.addr, ep.addrlen) == -1) {
+            throw std::runtime_error{ std::format("cannot bind") };
+        }
     }
     void open() {
     }

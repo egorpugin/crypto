@@ -266,6 +266,9 @@ struct endpoint {
         addr.sin_family = AF_INET;
         addr.sin_port = htons(port);
     }
+
+    bool operator==(const endpoint &e) const {return memcmp(&addr, &e.addr, addrlen) == 0;}
+    auto operator<=>(const endpoint &e) const {return memcmp(&addr, &e.addr, addrlen) <=> 0;}
 };
 
 struct op_awaiter {
@@ -289,15 +292,20 @@ auto swap_for_wsa_buf(auto &b) {
 struct socket {
     SOCKET s;
     socket(SOCKET s) : s{s} {
+        if (s == INVALID_SOCKET) {
+            throw std::runtime_error{"bad socket"};
+        }
     }
     socket(int af, int type, int protocol) {
         s = ::socket(af,type,protocol);
-        if (s == -1) {
+        if (s == INVALID_SOCKET) {
             throw std::runtime_error{"cannot create socket"};
         }
     }
+    socket(const socket &) = delete;
     ~socket() {
         close();
+        s = INVALID_SOCKET;
     }
     void close() {
         if (closesocket(s) == SOCKET_ERROR) {
@@ -333,7 +341,7 @@ struct tcp_socket : socket {
         localAddr.sin_family = AF_INET;
         localAddr.sin_addr.s_addr = INADDR_ANY;
         localAddr.sin_port = 0;
-        if (bind(s, (SOCKADDR *)&localAddr, sizeof(localAddr)) == -1) {
+        if (bind(s, (sockaddr*)&localAddr, sizeof(localAddr)) == -1) {
             throw std::runtime_error{ std::format("cannot bind") };
         }
 
@@ -389,6 +397,28 @@ struct udp_socket : socket {
     udp_socket(executor &e) : socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), ex{e} {
         ex.register_handle(s);
     }
+    udp_socket(executor &e, const endpoint &ep) : socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), ex{e} {
+        ex.register_handle(s);
+
+        if (::bind(s, (sockaddr*)&ep.addr, ep.addrlen) == -1) {
+            throw std::runtime_error{ std::format("cannot bind") };
+        }
+    }
+    //void bind(uint16_t port = 0) {
+    //    sockaddr_in localAddr;
+    //    localAddr.sin_family = AF_INET;
+    //    localAddr.sin_addr.s_addr = INADDR_ANY;
+    //    localAddr.sin_port = port;
+    //    if (::bind(s, (sockaddr*)&localAddr, sizeof(localAddr)) == -1) {
+    //        throw std::runtime_error{ std::format("cannot bind") };
+    //    }
+    //}
+    //void connect(const endpoint &ep) {
+    //    if (::connect(s, (sockaddr*)&ep.addr, ep.addrlen) == -1) {
+    //        auto err = WSAGetLastError();
+    //        throw std::runtime_error{ std::format("cannot connect: {}", last_error_to_string(err)) };
+    //    }
+    //}
     void open() {
     }
     awaitable<size_t> async_send_to(const endpoint &e, bytes_concept b) {
