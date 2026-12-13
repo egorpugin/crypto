@@ -37,9 +37,9 @@ struct curve25519 {
     }
     auto public_key(auto &&out) { curve25519_f(private_key_.data(), out.data()); }
     auto shared_secret(auto &&peer_public_key) {
-        check(peer_public_key);
         public_key_type shared_secret;
         curve25519_f(private_key_.data(), (u8*)peer_public_key.data(), shared_secret.data());
+        check(shared_secret);
         return shared_secret;
     }
     static void check(auto &&peer_public_key) {
