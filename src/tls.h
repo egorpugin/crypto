@@ -402,23 +402,37 @@ struct tls13_ : tls13_types {
     buf_type buf;
 
     struct packet_writer {
-        u8 buf[2048]{};
+        static inline constexpr auto buf_sz = 2048;
+
+        u8 buf[buf_sz]{};
         u8 *p = buf;
 
+        auto check(auto sz) {
+            if (p + sz - buf >= buf_sz) {
+                throw std::runtime_error{"overflow"};
+            }
+        }
+        auto inc(auto n) {
+            p += n;
+        }
         template <typename T, auto N>
         T *next() {
+            auto sz = sizeof(T) * N;
+            check(sz);
             auto r = (T *)p;
             for (int i = 0; i < N; ++i) {
                 r[i] = T{};
             }
-            p += sizeof(T) * N;
+            inc(sz);
             return r;
         }
         template <typename T>
         T &next() {
+            auto sz = sizeof(T);
+            check(sz);
             auto &r = *(T *)p;
             r = T{};
-            p += sizeof(T);
+            inc(sz);
             return r;
         }
         template <typename T>
@@ -426,8 +440,10 @@ struct tls13_ : tls13_types {
             return next<T>();
         }
         void operator+=(auto &&v) {
-            memcpy(p, v.data(), v.size());
-            p += v.size();
+            auto sz = v.size();
+            check(sz);
+            memcpy(p, v.data(), sz);
+            inc(sz);
         }
     };
 
