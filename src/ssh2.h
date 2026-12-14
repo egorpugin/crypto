@@ -7,13 +7,11 @@
 #include "ec25519.h"
 #include "ed25519.h"
 #include "chacha20_poly1305.h"
+#include "io.h"
 
 namespace crypto {
 
 struct ssh2 {
-    //template <typename T = void> using awaitable = boost::asio::awaitable<T>;
-    //static inline constexpr auto use_awaitable = boost::asio::use_awaitable;
-
     enum class message_id : u8 {
          SSH_MSG_DISCONNECT                    =   1,
          SSH_MSG_IGNORE                        =   2,
@@ -21,15 +19,24 @@ struct ssh2 {
          SSH_MSG_DEBUG                         =   4,
          SSH_MSG_SERVICE_REQUEST               =   5,
          SSH_MSG_SERVICE_ACCEPT                =   6,
+
          SSH_MSG_KEXINIT                       =  20,
          SSH_MSG_NEWKEYS                       =  21,
+
+         SSH_MSG_KEX_ECDH_INIT                 =  30,
+         SSH_MSG_KEX_ECDH_REPLY                =  31,
+
          SSH_MSG_USERAUTH_REQUEST              =  50,
          SSH_MSG_USERAUTH_FAILURE              =  51,
          SSH_MSG_USERAUTH_SUCCESS              =  52,
          SSH_MSG_USERAUTH_BANNER               =  53,
+
+         SSH_MSG_USERAUTH_PK_OK                =  60,
+
          SSH_MSG_GLOBAL_REQUEST                =  80,
          SSH_MSG_REQUEST_SUCCESS               =  81,
          SSH_MSG_REQUEST_FAILURE               =  82,
+
          SSH_MSG_CHANNEL_OPEN                  =  90,
          SSH_MSG_CHANNEL_OPEN_CONFIRMATION     =  91,
          SSH_MSG_CHANNEL_OPEN_FAILURE          =  92,
@@ -41,9 +48,6 @@ struct ssh2 {
          SSH_MSG_CHANNEL_REQUEST               =  98,
          SSH_MSG_CHANNEL_SUCCESS               =  99,
          SSH_MSG_CHANNEL_FAILURE               = 100,
-
-         SSH_MSG_KEX_ECDH_INIT                 = 30,
-         SSH_MSG_KEX_ECDH_REPLY                = 31,
     };
 
     using length_type = bigendian_unsigned<4>;
@@ -53,19 +57,6 @@ struct ssh2 {
         u8 padding_length;
         //u8 data[0];
 
-        void set_length(size_t sz) {
-            int multiple_of = 8;
-            constexpr auto min_padding = 4;
-            padding_length = divceil(sz + min_padding, multiple_of) * multiple_of - sz;
-            length = sz - sizeof(length) + padding_length;
-        }
-        // for chacha
-        void set_length(size_t sz, int multiple_of) {
-            constexpr auto min_padding = 4;
-            auto sz_minus_len = sz - sizeof(length);
-            padding_length = divceil(sz_minus_len + min_padding, multiple_of) * multiple_of - sz_minus_len;
-            length = sz - sizeof(length) + padding_length;
-        }
         auto payload_full() {
             return bytes_concept{&padding_length + 1,(uint32_t)length - padding_length - sizeof(padding_length)};
         }
@@ -84,7 +75,11 @@ struct ssh2 {
             if (!value.empty()) {
                 value += ","s;
             }
-            value += s;
+            if constexpr (requires {s.data();}) {
+                value.append_range(s);
+            } else {
+                value += s;
+            }
         }
         auto size() const {return value.size();}
     };
@@ -99,18 +94,9 @@ struct ssh2 {
             server_to_client += s;
         }
     };
-    struct send_buffers {
-        packet p;
-        message_id packet_type;
-        u8 padding[16]{};
+    struct send_buffers_raw {
         std::vector<bytes_concept> buffers;
 
-        send_buffers(message_id m) {
-            packet_type = m;
-            get_random_secure_bytes(padding);
-            buffers.emplace_back((u8 *)&p, sizeof(p));
-            buffers.emplace_back(&packet_type, sizeof(packet_type));
-        }
         void emplace_back(auto *p, size_t sz) {
             buffers.emplace_back((const u8*)p, sz);
         }
@@ -133,37 +119,14 @@ struct ssh2 {
             }
             return sz;
         }
-        awaitable<void> send(auto &&s) {
-            p.set_length(size());
-            emplace_back(padding, p.padding_length);
-            throw;
-            //co_await s.async_send(buffers, use_awaitable);
-        }
-        // chacha
-        awaitable<void> send_chacha20_poly1305(auto &&s, auto &&length_cipher, auto &&cipher) {
-            constexpr auto tag_size_bytes = 16;
-
-            p.set_length(size(), tag_size_bytes);
-            emplace_back(padding, p.padding_length);
-
-            auto sz = size();
-            std::string data(sz, 0);
+        auto data() const {
+            std::string data(size(), 0);
             auto ptr = data.data();
             for (auto &&b : buffers) {
                 memcpy(ptr, b.data(), b.size());
                 ptr += b.size();
             }
-            length_cipher.cipher((u8*)data.data(), (u8*)data.data(), sizeof(p.length));
-            array<32> otk;
-            memcpy(otk.data(), cipher.block, 32);
-            cipher.cipher((u8*)data.data() + sizeof(p.length), (u8*)data.data() + sizeof(p.length), data.size() - sizeof(p.length));
-            data.resize(data.size() + tag_size_bytes);
-            poly1305_auth((u8*)data.data() + data.size() - tag_size_bytes, (u8*)data.data(), data.size() - tag_size_bytes, otk.data());
-
-            throw;
-            //std::vector<boost::asio::const_buffer> buffers;
-            //buffers.emplace_back(data.data(), data.size());
-            //co_await s.async_send(buffers, use_awaitable);
+            return data;
         }
         void payload_hash(auto &&h) {
             auto e = buffers.size() - 1;
@@ -175,6 +138,75 @@ struct ssh2 {
             for (int i = 1; i < e; ++i) {
                 h.update((u8*)buffers[i].data(), buffers[i].size());
             }
+        }
+    };
+    struct send_buffers : send_buffers_raw {
+        packet p;
+        message_id packet_type;
+
+        send_buffers(message_id m) {
+            packet_type = m;
+            buffers.emplace_back((u8 *)&p, sizeof(p));
+            buffers.emplace_back(&packet_type, sizeof(packet_type));
+        }
+        awaitable<void> send(auto &&s) {
+            u8 padding[256];
+            get_random_secure_bytes(padding);
+            p.padding_length = pad_length(size());
+            emplace_back(padding, p.padding_length);
+            p.length = size() - sizeof(p.length);
+            co_await s.async_send(buffers);
+        }
+        // chacha
+        awaitable<void> send_chacha20_poly1305(auto &&s, auto &&length_cipher, auto &&cipher) {
+            constexpr auto tag_size_bytes = 16;
+            constexpr auto chacha20_alignment = 8;
+
+            u8 padding[256];
+            get_random_secure_bytes(padding);
+            // chacha aligns on block without length field
+            p.padding_length = pad_length_chacha20(size() - sizeof(p.length));
+            emplace_back(padding, p.padding_length);
+
+            auto sz = size();
+            p.length = sz - sizeof(p.length);
+
+            auto data = this->data();
+            data.resize(sz + tag_size_bytes);
+            length_cipher.cipher((u8*)data.data(), (u8*)data.data(), sizeof(p.length));
+            array<32> otk;
+            memcpy(otk.data(), cipher.block, 32);
+            cipher.cipher((u8*)data.data() + sizeof(p.length), (u8*)data.data() + sizeof(p.length), p.length);
+            poly1305_auth((u8*)data.data() + data.size() - tag_size_bytes, (u8*)data.data(), data.size() - tag_size_bytes, otk.data());
+
+            co_await s.async_send(data);
+        }
+
+        static size_t pad_length(auto insz, int block_size_bytes = 8) {
+            constexpr auto min_padding = 4;
+            constexpr auto max_padding = 255;
+            constexpr auto min_packet_size = 16;
+            constexpr auto alignment = 8;
+            block_size_bytes = std::clamp(block_size_bytes, alignment, max_padding);
+            auto sz_minus_padding = insz;
+            auto sz = sz_minus_padding + min_padding;
+            if (sz % block_size_bytes != 0) {
+                sz += block_size_bytes - sz % block_size_bytes;
+            }
+            return sz - sz_minus_padding;
+        }
+        static size_t pad_length_chacha20(auto insz) {
+            constexpr auto min_padding = 4;
+            constexpr auto max_padding = 255;
+            constexpr auto min_packet_size = 12;
+            constexpr auto chacha20_alignment = 8;
+            auto block_size_bytes = chacha20_alignment;
+            auto sz_minus_padding = insz;
+            auto sz = sz_minus_padding + min_padding;
+            if (sz % block_size_bytes != 0) {
+                sz += block_size_bytes - sz % block_size_bytes;
+            }
+            return sz - sz_minus_padding;
         }
     };
     struct stream {
@@ -209,41 +241,36 @@ struct ssh2 {
         user = addr.substr(0, p);
         address = addr.substr(p+1);
 
-        auto &dns = get_default_dns();
-        //ip = dns.query_one<dns_packet::a>(address);
-
-        throw;
-        //boost::asio::io_context ctx;
-        //boost::asio::co_spawn(ctx, run(), [](auto eptr) {
-        //    if (eptr) {
-        //        std::rethrow_exception(eptr);
-        //    }
-        //});
-        //ctx.run();
+        auto &ctx = crypto::default_io_context();
+        std::exception_ptr eptr;
+        ctx.co_spawn(run(ctx), [&](auto &&e) {
+            eptr = e;
+            if (eptr) {
+                //std::rethrow_exception(eptr);
+            }
+        });
+        ctx.run();
+        if (eptr) {
+            std::rethrow_exception(eptr);
+        }
     }
 
-    awaitable<> run() {
-        co_await dummy_awaitable{};
-        /*using socket_type = boost::asio::ip::tcp::socket;
-        auto ex = co_await boost::asio::this_coro::executor;
+    awaitable<> run(auto &ctx) {
+        auto &dns = get_default_dns();
+        ip = (co_await dns.query_async<dns_packet::a>(ctx, address)).at(0);
 
-        auto addr = "178.208.90.175"sv;
-        //auto addr = "127.0.0.1"sv;
-        //port = 10000;
-
-        socket_type s{ex};
-        co_await s.async_connect(boost::asio::ip::tcp::endpoint{boost::asio::ip::make_address_v4(
-            addr
-            //ip.address
-        ), port}, use_awaitable);
+        tcp_socket s{ctx};
+        co_await s.async_connect(endpoint{ip.address, port});
 
         auto client_id = "SSH-2.0-sw_0.0.1\r\n"sv;
-        co_await s.async_send(boost::asio::buffer(client_id), use_awaitable);
+        co_await s.async_send(client_id);
         auto server_id = co_await receive_hello(s);
 
         using hash_type = sha256;
 
         hash_type h;
+        //decltype(h.digest()) session_id;
+
         auto add_string = [&](auto &&data) {
             length_type sz = data.size();
             h.update((u8 *)&sz, sizeof(sz));
@@ -378,49 +405,177 @@ struct ssh2 {
                 return std::tuple{length_cipher, payload_cipher};
             };
 
-            auto [cs_len, cs] = make_chacha20_ciphers(encryption_key.client_to_server, sequence.client_to_server);
-            auto [sc_len, sc] = make_chacha20_ciphers(encryption_key.server_to_client, sequence.server_to_client);
-
             {
+                auto [cs_len, cs] = make_chacha20_ciphers(encryption_key.client_to_server, sequence.client_to_server);
+                auto [sc_len, sc] = make_chacha20_ciphers(encryption_key.server_to_client, sequence.server_to_client);
+
                 send_buffers buffers{ message_id::SSH_MSG_SERVICE_REQUEST };
                 string_list sl;
                 sl += "ssh-userauth"sv;
                 buffers.emplace_back(sl);
                 co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
                 ++sequence.client_to_server;
+
+                co_await expect_packet(s, message_id::SSH_MSG_SERVICE_ACCEPT, sc_len, sc);
             }
 
-            auto lensz = sizeof(packet::length);
-            co_await s.async_receive(boost::asio::mutable_buffer(recvbuf, lensz), boost::asio::use_awaitable);
-            ++sequence.server_to_client;
-            length_type l;
-            sc_len.cipher(recvbuf, (u8*)&l, sizeof(p.length));
-            size_t to_recv = l;
-            if (to_recv > 35000) {
-                throw std::runtime_error{ "too big packet" };
-            }
-            co_await s.async_receive(boost::asio::mutable_buffer(recvbuf + sizeof(p.length), to_recv + 16), boost::asio::use_awaitable);
-            array<32> otk;
-            memcpy(otk.data(), sc.block, 32);
-            u8 tag[16];
-            poly1305_auth(tag, recvbuf, to_recv + sizeof(p.length), otk.data());
-            if (memcmp(tag, recvbuf + to_recv + sizeof(p.length), 16) != 0) {
-                throw std::runtime_error{ "bad auth tag" };
-            }
-            sc.cipher(recvbuf + sizeof(p.length), recvbuf + sizeof(p.length), to_recv);
+            // auth
+            path sig_file{"id_rsa"};
+            using hash_type_sig = sha512;
+            auto alg = "rsa-sha2-"s + std::to_string(hash_type_sig::digest_size_bits);
+            auto service = "ssh-connection"sv;
+            auto method = "publickey"sv;
 
-            //auto pkt = co_await receive_packet(s);
+            {
+                auto [cs_len, cs] = make_chacha20_ciphers(encryption_key.client_to_server, sequence.client_to_server);
+                auto [sc_len, sc] = make_chacha20_ciphers(encryption_key.server_to_client, sequence.server_to_client);
+
+                send_buffers buffers{ message_id::SSH_MSG_USERAUTH_REQUEST };
+                string_list sla[10];
+                int slp{};
+                {
+                    auto &sl = sla[slp++];
+                    sl += user;
+                    buffers.emplace_back(sl);
+                }
+                {
+                    auto &sl = sla[slp++];
+                    sl += service;
+                    buffers.emplace_back(sl);
+                }
+                {
+                    auto &sl = sla[slp++];
+                    sl += method;
+                    buffers.emplace_back(sl);
+                }
+                u8 has_signature{};
+                buffers.emplace_back(&has_signature, 1);
+                {
+                    auto &sl = sla[slp++];
+                    sl += alg;
+                    buffers.emplace_back(sl);
+                }
+                {
+                    auto s = read_file(path{sig_file} += ".pub");
+                    auto [raw,_] = rsa::prepare_string(s);
+                    auto &sl = sla[slp++];
+                    sl += raw;
+                    buffers.emplace_back(sl);
+                }
+                co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
+                ++sequence.client_to_server;
+
+                auto pkt = co_await receive_packet(s, sc_len, sc);
+                auto &p = *(packet *)pkt.data();
+                if (p.payload()->packet_type == message_id::SSH_MSG_USERAUTH_FAILURE) {
+                    // also check 'partial success' byte
+                    throw std::runtime_error{"auth error"};
+                }
+                if (p.payload()->packet_type != message_id::SSH_MSG_USERAUTH_PK_OK) {
+                    throw std::runtime_error{"auth error"};
+                }
+            }
+
+            send_buffers_raw sig_buffers;
+            message_id packet_type{ message_id::SSH_MSG_USERAUTH_REQUEST };
+            string_list sess_id_list;
+            sess_id_list += session_id;
+            sig_buffers.emplace_back(sess_id_list);
+            sig_buffers.emplace_back((u8 *)&packet_type, sizeof(packet_type));
+
+            {
+                auto [cs_len, cs] = make_chacha20_ciphers(encryption_key.client_to_server, sequence.client_to_server);
+                auto [sc_len, sc] = make_chacha20_ciphers(encryption_key.server_to_client, sequence.server_to_client);
+
+                send_buffers buffers{ message_id::SSH_MSG_USERAUTH_REQUEST };
+                string_list sla[10];
+                int slp{};
+                {
+                    auto &sl = sla[slp++];
+                    sl += user;
+                    buffers.emplace_back(sl);
+                    sig_buffers.emplace_back(sl);
+                }
+                {
+                    auto &sl = sla[slp++];
+                    sl += service;
+                    buffers.emplace_back(sl);
+                    sig_buffers.emplace_back(sl);
+                }
+                {
+                    auto &sl = sla[slp++];
+                    sl += method;
+                    buffers.emplace_back(sl);
+                    sig_buffers.emplace_back(sl);
+                }
+                u8 has_signature{1};
+                buffers.emplace_back(&has_signature, 1);
+                sig_buffers.emplace_back(&has_signature, 1);
+                {
+                    auto &sl = sla[slp++];
+                    sl += alg;
+                    buffers.emplace_back(sl);
+                    sig_buffers.emplace_back(sl);
+                }
+                {
+                    auto s = read_file(path{sig_file} += ".pub");
+                    auto [raw,_] = rsa::prepare_string(s);
+                    auto &sl = sla[slp++];
+                    sl += raw;
+                    buffers.emplace_back(sl);
+                    sig_buffers.emplace_back(sl);
+                }
+                {
+                    hash_type_sig hs;
+                    for (auto &&b : sig_buffers.buffers) {
+                        hs.update(b);
+                    }
+                    auto d = hs.digest();
+
+                    auto s = read_file(sig_file);
+                    auto rsa = rsa::private_key::load_from_string_container(s);
+                    auto sig = rsa.sign_pkcs1_digest<hash_type_sig::digest_size_bits>(d);
+
+                    // pack
+                    send_buffers_raw sig_buffers2;
+                    {
+                        auto &sl = sla[slp++];
+                        sl += alg;
+                        sig_buffers2.emplace_back(sl);
+                    }
+                    {
+                        auto &sl = sla[slp++];
+                        sl += sig;
+                        sig_buffers2.emplace_back(sl);
+                    }
+                    // and push
+                    {
+                        auto &sl = sla[slp++];
+                        sl += sig_buffers2.data();
+                        buffers.emplace_back(sl);
+                    }
+                }
+                co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
+                ++sequence.client_to_server;
+
+                auto pkt = co_await receive_packet(s, sc_len, sc);
+                auto &p = *(packet *)pkt.data();
+                if (p.payload()->packet_type != message_id::SSH_MSG_USERAUTH_SUCCESS) {
+                    throw std::runtime_error{"auth error"};
+                }
+            }
+
+
 
             int a = 5;
             a++;
         }
 
         int a = 5;
-        a++;*/
+        a++;
     }
     awaitable<std::string> receive_hello(auto &s) {
-        co_await dummy_awaitable{};
-        /*recvbuf_bytes = co_await s.async_read_some(boost::asio::mutable_buffer(recvbuf, sizeof(recvbuf)), boost::asio::use_awaitable);
+        recvbuf_bytes = co_await s.async_read_some(bytes_concept{recvbuf, sizeof(recvbuf)});
         if (recvbuf_bytes > 35000) {
             throw std::runtime_error{ "too big packet" };
         }
@@ -433,13 +588,12 @@ struct ssh2 {
         auto off = pos + rn.size();
         str.resize(off);
         memmove(recvbuf, recvbuf + off, recvbuf_bytes -= off);
-        co_return str;*/
+        co_return str;
     }
     awaitable<std::string> receive_packet(auto &s) {
-        co_await dummy_awaitable{};
-        /*auto lensz = sizeof(packet::length);
+        auto lensz = sizeof(packet::length);
         if (recvbuf_bytes == 0) {
-            co_await s.async_receive(boost::asio::mutable_buffer(recvbuf, lensz), boost::asio::use_awaitable);
+            co_await s.async_read(bytes_concept{recvbuf, lensz});
         }
         auto &p = *(packet *)recvbuf;
         size_t to_recv = p.length;
@@ -451,12 +605,43 @@ struct ssh2 {
             to_recv -= recvbuf_bytes - sizeof(packet::length);
             recvbuf_bytes = 0;
         }
-        co_await s.async_receive(boost::asio::mutable_buffer(recvbuf + lensz, to_recv), boost::asio::use_awaitable);
+        co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv});
         ++sequence.server_to_client;
-        co_return std::string{ (char*)recvbuf, p.length };*/
+        co_return std::string{ (char*)recvbuf, p.length };
+    }
+    awaitable<std::string> receive_packet(auto &s, auto &sc_len, auto &sc) {
+        auto lensz = sizeof(packet::length);
+        co_await s.async_read(bytes_concept{recvbuf, lensz});
+        ++sequence.server_to_client;
+        length_type l;
+        sc_len.cipher(recvbuf, (u8*)&l, lensz); // don't write to recvbuf, because we need to calc tag
+        size_t to_recv = l;
+        if (to_recv > 35000) {
+            throw std::runtime_error{ "too big packet" };
+        }
+        constexpr auto tag_size = 16;
+        co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv + tag_size});
+        array<32> otk;
+        memcpy(otk.data(), sc.block, 32);
+        u8 tag[tag_size];
+        poly1305_auth(tag, recvbuf, to_recv + lensz, otk.data());
+        if (memcmp(tag, recvbuf + to_recv + lensz, tag_size) != 0) {
+            throw std::runtime_error{ "bad auth tag" };
+        }
+        memcpy(recvbuf, (u8*)&l, lensz);
+        sc.cipher(recvbuf + lensz, recvbuf + lensz, to_recv);
+        co_return std::string{ (char*)recvbuf, to_recv + lensz };
     }
     awaitable<std::string> expect_packet(auto &s, auto type) {
         auto pkt = co_await receive_packet(s);
+        auto &p = *(packet *)pkt.data();
+        if (p.payload()->packet_type != type) {
+            throw std::runtime_error{std::format("unexpected packet: got {}, expected {}", (u8)p.payload()->packet_type, (u8)type)};
+        }
+        co_return pkt;
+    }
+    awaitable<std::string> expect_packet(auto &s, auto type, auto &sc_len, auto &sc) {
+        auto pkt = co_await receive_packet(s, sc_len, sc);
         auto &p = *(packet *)pkt.data();
         if (p.payload()->packet_type != type) {
             throw std::runtime_error{std::format("unexpected packet: got {}, expected {}", (u8)p.payload()->packet_type, (u8)type)};
