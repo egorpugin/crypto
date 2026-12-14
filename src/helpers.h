@@ -719,8 +719,7 @@ template <typename T = void> struct awaitable {
 
     bool await_ready() const {
         if (!p) {
-            int a = 5;
-            a++;
+            return false;
         }
         if (p->eptr) {
             std::rethrow_exception(p->eptr);
@@ -729,8 +728,7 @@ template <typename T = void> struct awaitable {
     }
     void await_suspend(auto &&h) {
         if (!p) {
-            int a = 5;
-            a++;
+            return;
         }
         if (p->eptr) {
             std::rethrow_exception(p->eptr);
@@ -739,8 +737,7 @@ template <typename T = void> struct awaitable {
     }
     T await_resume() const requires (!std::same_as<T, void>) {
         if (!p) {
-            int a = 5;
-            a++;
+            throw std::runtime_error{"empty value"};
         }
         if (p->eptr) {
             std::rethrow_exception(p->eptr);
@@ -748,7 +745,7 @@ template <typename T = void> struct awaitable {
         return std::move(p->value);
     }
     T await_resume() const requires (std::same_as<T, void>) {
-        if (p->eptr) {
+        if (p && p->eptr) {
             std::rethrow_exception(p->eptr);
         }
     }
