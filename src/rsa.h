@@ -12,23 +12,42 @@
 
 namespace crypto::rsa {
 
-enum {unk, pkcs1, pkcs8, pkcs1_pubkey, pkcs8_pubkey};
+enum {
+    unk,
+    // private keys
+    pkcs1,
+    pkcs8,
+    //
+    pkcs1_pubkey,
+    pkcs8_pubkey,
+    openssh_pubkey,
+};
 
 auto prepare_string(auto &s) {
     // see <openssl/pem.h> for possible BEGIN markers
+    auto delim = "-----"sv;
     auto type = s.contains("BEGIN PRIVATE KEY") ? pkcs8 : unk;
     type = s.contains("BEGIN RSA PRIVATE KEY") ? pkcs1 : type;
     type = s.contains("BEGIN PUBLIC KEY") ? pkcs8_pubkey : type;
     type = s.contains("BEGIN RSA PUBLIC KEY") ? pkcs1_pubkey : type;
-    auto delim = "-----"sv;
-    if (!s.starts_with(delim)) {
-        s = s.substr(s.find(delim));
-    }
-    if (s.starts_with(delim)) {
-        s = s.substr(s.find('\n') + 1);
-    }
-    if (auto p = s.find('-'); p != -1) {
-        s = s.substr(0, p);
+    if (s.contains("ssh-rsa")) {
+        delim = "ssh-rsa"sv;
+        type = openssh_pubkey;
+        s = s.substr(s.find(delim) + delim.size());
+        s = s.substr(s.find_first_not_of(" \t\r\n"));
+        if (auto p = s.find(' '); p != -1) { // ssh keys 'ssh-rsa BASE64KEY username@pc
+            s = s.substr(0, p);
+        }
+    } else {
+        if (!s.starts_with(delim)) {
+            s = s.substr(s.find(delim));
+        }
+        if (s.starts_with(delim)) {
+            s = s.substr(s.find('\n') + 1);
+        }
+        if (auto p = s.find('-'); p != -1) {
+            s = s.substr(0, p);
+        }
     }
     replace_all(s, "\n", "");
     replace_all(s, "\r", "");
@@ -70,12 +89,18 @@ struct public_key {
         auto pubkey = a.get<asn1_bit_string>(pkcs8::public_key::main,pkcs8::public_key::publickey);
         return load_raw(pubkey.data.subspan(1));
     }
+    static auto load_openssh(bytes_concept data) {
+        throw;
+        return public_key{};
+    }
     static auto load_from_string_container(std::string s) {
         auto [raw,type] = prepare_string(s);
         if (type == pkcs8_pubkey) {
             return load_pkcs8(raw);
         } else if (type == pkcs1_pubkey) {
             return load_raw(raw);
+        } else if (type == openssh_pubkey) {
+            return load_openssh(raw);
         } else {
             throw;
         }
@@ -88,6 +113,8 @@ struct public_key {
         if (Bits == 512) return 3;
         throw;
     }
+    // https://www.rfc-editor.org/info/rfc8017/#section-9.2
+    // EMSA-PKCS1-v1_5-ENCODE (M, emLen)
     template <auto Bits>
     auto op_pkcs1_digest(auto &&mhash) {
         // rsassa_pkcs1_v1_5_sha2
@@ -220,8 +247,12 @@ struct private_key : public_key {
     }
 
     template <auto Bits>
-    auto sign_pkcs1(auto &&m) {
-        auto mhash = sha2<Bits>::digest(m);
+    auto sign_pkcs1(auto &&message) {
+        auto mhash = sha2<Bits>::digest(message);
+        return sign_pkcs1_digest<Bits>(mhash);
+    }
+    template <auto Bits>
+    auto sign_pkcs1_digest(auto &&mhash) {
         auto em = op_pkcs1_digest<Bits>(mhash);
         auto h = bytes_to_bigint(em);
         h = h.powm(d, n);
@@ -229,12 +260,16 @@ struct private_key : public_key {
     }
 
     template <auto Bits>
-    auto sign_pss_mgf1(auto &&m) {
+    auto sign_pss_mgf1(auto &&message) {
+        auto mhash = sha2<Bits>::digest(message);
+        return sign_pss_mgf1_digest<Bits>(mhash);
+    }
+    template <auto Bits>
+    auto sign_pss_mgf1_digest(auto &&mhash) {
         static constexpr unsigned char zeroes[8]{};
 
         // PKCS1_PSS_mgf1
         // RSA_PKCS1_PSS_PADDING; salt size = hash size
-        auto mhash = sha2<Bits>::digest(m);
         auto hlen = mhash.size();
         auto slen = hlen; // same size
         auto emlen = n.size();

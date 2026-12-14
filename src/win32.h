@@ -363,6 +363,9 @@ struct tcp_socket : socket {
         op_awaiter op;
         ex.register_job_wsa(WSASend(s, (LPWSABUF)b.data(), b.size(), nullptr, 0, (LPOVERLAPPED)&op.cb, nullptr));
         co_await op;
+        for (auto &&bb : b) { // restore
+            swap_for_wsa_buf(bb);
+        }
         co_return op.cb.bytes;
     }
     awaitable<size_t> async_send(std::vector<bytes_concept> &b) {
@@ -372,7 +375,12 @@ struct tcp_socket : socket {
         co_return co_await async_send(std::span<bytes_concept>{&b,1});
     }
     awaitable<size_t> async_read(bytes_concept b) {
-        co_return co_await async_read_some(b, MSG_WAITALL);
+        auto n = co_await async_read_some(b, MSG_WAITALL);
+        if (n != b.size()) {
+            //auto err = WSAGetLastError();
+            throw std::runtime_error{"socket error"};
+        }
+        co_return n;
     }
     awaitable<std::string> async_read_some() {
         std::string buf;

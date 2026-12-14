@@ -122,6 +122,7 @@ struct sha2_base : hash_traits<sha2_base<ShaType, DigestSizeBits>> {
     static inline constexpr auto rounds = small_sha ? 64 : 80;
     static inline constexpr auto chunk_size_bits = small_sha ? 512 : 1024;
     static inline constexpr auto chunk_size_bytes = chunk_size_bits / 8;
+    static inline constexpr auto digest_size_bits = DigestSizeBits;
     static inline constexpr auto digest_size_bytes = DigestSizeBits / 8;
     using state_type = std::conditional_t<small_sha, u32, u64>;
     static inline constexpr auto state_size = 8;
