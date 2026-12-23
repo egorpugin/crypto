@@ -158,17 +158,6 @@ struct mgm {
             }
             y >>= 1;
         }
-        auto len = [](u8 *buf) {
-            int xlen = 0;
-            int i = 0;
-            for (int i = 0; i < 8; ++i) {
-                if (buf[i++]) {
-                    break;
-                }
-                ++xlen;
-            }
-            return xlen;
-        };
         *(u64 *)(buf.data() + 0) = std::byteswap(z);
     }
     // [gogost.git] / mgm / mul128.go

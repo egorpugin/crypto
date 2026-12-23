@@ -130,6 +130,7 @@ struct sha2_base : hash_traits<sha2_base<ShaType, DigestSizeBits>> {
     static inline constexpr auto K = sha2_data::K<small_sha>();
     static inline constexpr auto s = sha2_data::sigma<small_sha>();
     static inline constexpr auto S = sha2_data::sum<small_sha>();
+    using digest_type = array<DigestSizeBits / 8>;
 
     void update(const u8 *data, size_t length) noexcept {
         bitlen += length * 8;
@@ -139,7 +140,7 @@ struct sha2_base : hash_traits<sha2_base<ShaType, DigestSizeBits>> {
     }
     auto digest() noexcept {
         pad();
-        array<DigestSizeBits / 8> hash;
+        digest_type hash;
         if constexpr (ShaType == 512 && DigestSizeBits < ShaType) {
             decltype(h) swapped;
             for (u8 i = 0; i < 8; i++) {

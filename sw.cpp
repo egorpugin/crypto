@@ -1,5 +1,5 @@
 void build(Solution &s) {
-    auto cppstd = cpp26;
+    auto cppstd = cpplatest;
 
     auto &crypto = s.addTarget<StaticLibrary>("crypto");
     {
@@ -13,6 +13,9 @@ void build(Solution &s) {
         if (t.getCompilerType() == CompilerType::MSVC) {
             t.Public += "WIN32_LEAN_AND_MEAN"_def;
             t.Public.CompileOptions.push_back("/bigobj");
+        }
+        if (t.getCompilerType() == CompilerType::Clang || t.getCompilerType() == CompilerType::ClangCl) {
+            t.Public.CompileOptions.push_back("-w");
         }
         if (t.getBuildSettings().TargetOS.Type == OSType::Windows || t.getBuildSettings().TargetOS.Type == OSType::Mingw) {
             t += "bcrypt.lib"_slib;

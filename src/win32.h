@@ -12,8 +12,8 @@
 
 #include <Windows.h>
 #include <WinSock2.h>
-#include <ws2tcpip.h>
-#include <mswsock.h>
+#include <WS2tcpip.h>
+#include <MSWSock.h>
 #include <wincrypt.h>
 
 #define WINAPI_CALL(x) if (!(x)) {throw ::crypto::win32::winapi_exception{#x};}
