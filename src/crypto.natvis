@@ -17,4 +17,8 @@
         </Expand>
   </Type>
 
+  <Type Name="crypto::ssh2::string_list">
+      <DisplayString>{value}</DisplayString>
+  </Type>
+
 </AutoVisualizer>
