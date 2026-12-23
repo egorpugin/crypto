@@ -83,6 +83,7 @@ struct ssh2 {
             }
         }
         auto size() const {return value.size();}
+        bool contains(auto &&v) const {return value.contains(v);}
     };
     template <typename T>
     struct pair {
@@ -248,6 +249,23 @@ struct ssh2 {
             memcpy(v, p, N);
             p += N;
         }
+        void read(std::string &v) {
+            v += (std::string_view)*this;
+        }
+        void read(string_list &v) {
+            v += (std::string_view)*this;
+        }
+        void read(string_list_pair &v) {
+            read_message(v);
+        }
+        void read(std::integral auto &v) {
+            v = *this;
+        }
+        void read_message(auto &m) {
+            template for (auto &&v : m) {
+                read(v);
+            }
+        }
     };
 
     std::string_view address;
@@ -319,7 +337,7 @@ struct ssh2 {
         static inline constexpr auto name = "ssh-ed25519"sv;
         using alg_type = ed25519;
 
-        void verify(auto &host_pubk, auto &session_id, auto &host_sig) {
+        void verify(auto &&host_pubk, auto &&session_id, auto &&host_sig) {
             if (!alg_type::verify(host_pubk, session_id, host_sig)) {
                 throw std::runtime_error{ "bad server signature" };
             }
@@ -345,6 +363,26 @@ struct ssh2 {
 
         length_type length;
         std::string bytes;
+    };
+    struct SSH_MSG_KEX_ECDH_REPLY {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_KEX_ECDH_REPLY;
+
+        std::string host_key; // K_S, server's public host key
+        std::string public_key; // Q_S, server's ephemeral public key octet string
+        std::string signature;
+
+        auto host_key_raw() const {
+            stream skr{host_key};
+            std::string_view host_key_type = skr;
+            std::string_view host_key = skr;
+            return host_key;
+        }
+        auto signature_raw() const {
+            stream skr{signature};
+            std::string_view host_sig_type = skr;
+            std::string_view host_sig = skr;
+            return host_sig;
+        }
     };
     struct SSH_MSG_KEXINIT {
         static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_KEXINIT;
@@ -408,18 +446,16 @@ struct ssh2 {
         packet &skp = skr;
         {
             message_id &type = skr;
-            cookie_type cookie;
-            skr.read(cookie);
-            std::string_view kex_algorithms = skr;
-            std::string_view server_host_key_algorithms = skr;
+            SSH_MSG_KEXINIT m;
+            skr.read_message(m);
 
             visit(kex, [&](auto &k) {
-                if (!kex_algorithms.contains(k.name)) {
+                if (!m.kex_algorithms.contains(k.name)) {
                     throw std::runtime_error{"server does not have our kex"};
                 }
             });
             visit(server_key, [&](auto &k) {
-                if (!server_host_key_algorithms.contains(k.name)) {
+                if (!m.server_host_key_algorithms.contains(k.name)) {
                     throw std::runtime_error{"server does not have our server_key"};
                 }
             });
@@ -468,35 +504,31 @@ struct ssh2 {
             stream skr{server_kex_reply};
             packet &p = skr;
             message_id &type = skr;
-            length_type &host_key_length = skr;
-            std::string_view host_key_type = skr;
-            std::string_view host_pubk = skr;
-            std::string_view dh_pubk = skr;
-            length_type &host_sig_length = skr;
-            std::string_view host_sig_type = skr;
-            std::string_view host_sig = skr;
+            SSH_MSG_KEX_ECDH_REPLY m;
+            skr.read_message(m);
 
-            // shared secret
-            auto K_mpint = visit(kex, [&](auto &k) {
-                auto K = k.shared_secret(dh_pubk);
-                return bytes_to_bigint(K).to_ssh_mpint_string();
-            });
             co_await send_message(s, SSH_MSG_NEWKEYS{});
             co_await expect_packet(s, message_id::SSH_MSG_NEWKEYS);
 
-            h.update(((u8 *)&host_key_length), host_key_length + sizeof(host_key_length));
+            add_string(m.host_key);
 
             visit(kex, [&](auto &k) {
                 auto pubk = k.public_key();
                 add_string(pubk);
             });
-            add_string(dh_pubk);
+            add_string(m.public_key);
+
+            // shared secret
+            auto K_mpint = visit(kex, [&](auto &k) {
+                auto K = k.shared_secret(m.public_key);
+                return bytes_to_bigint(K).to_ssh_mpint_string();
+            });
             h.update(K_mpint);
             auto H = h.digest();
             auto session_id = H;
             //print_buffer("kexhash", H);
 
-            visit(server_key, [&](auto &sk) { sk.verify(host_pubk, session_id, host_sig); });
+            visit(server_key, [&](auto &sk) { sk.verify(m.host_key_raw(), session_id, m.signature_raw()); });
 
             hash_type h_base;
             h_base.update(K_mpint);
