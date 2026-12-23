@@ -51,6 +51,7 @@ struct ssh2 {
     };
 
     using length_type = bigendian_unsigned<4>;
+    using cookie_type = u8[16];
 
     struct packet {
         length_type length;
@@ -105,7 +106,7 @@ struct ssh2 {
         }
         void emplace_back(string_list &sl) {
             sl.length = sl.size();
-            buffers.emplace_back(sl.length.data, sizeof(sl.length.data));
+            emplace_back(sl.length);
             buffers.emplace_back(sl.value.data(), sl.value.size());
         }
         void emplace_back(string_list_pair &p) {
@@ -115,7 +116,7 @@ struct ssh2 {
         void emplace_back(std::integral auto &v) {
             buffers.emplace_back((const u8*)&v, sizeof(v));
         }
-        void emplace_back(length_type &v) {
+        void emplace_back(const length_type &v) {
             buffers.emplace_back((const u8*)&v, sizeof(v));
         }
         auto size() const {
@@ -150,7 +151,17 @@ struct ssh2 {
         packet p;
         message_id packet_type;
 
+        template <typename T>
+        send_buffers(T &m) requires (requires {T::message_id;}) {
+            init(m.message_id);
+            template for (auto &&v : m) {
+                emplace_back(v);
+            }
+        }
         send_buffers(message_id m) {
+            init(m);
+        }
+        void init(message_id m) {
             packet_type = m;
             buffers.emplace_back((u8 *)&p, sizeof(p));
             buffers.emplace_back(&packet_type, sizeof(packet_type));
@@ -335,6 +346,30 @@ struct ssh2 {
         length_type length;
         std::string bytes;
     };
+    struct SSH_MSG_KEXINIT {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_KEXINIT;
+
+        cookie_type cookie;
+        string_list kex_algorithms;
+        string_list server_host_key_algorithms;
+        //encryption_algorithms += "aes256-ctr"sv;
+        //encryption_algorithms += "aes256-cbc"sv; // 128, 192
+        //encryption_algorithms += "aes128-gcm@openssh.com"sv;
+        //encryption_algorithms += "aes256-gcm@openssh.com"sv;
+        string_list_pair encryption_algorithms;
+        string_list_pair mac_algorithms; //"hmac-sha2-256"sv; "hmac-sha2-512"sv;
+        string_list_pair compression_algorithms;
+        string_list_pair languages;
+        u8 first_kex_packet_follows{};
+        u32 reserved{};
+
+        SSH_MSG_KEXINIT() {
+            get_random_secure_bytes(cookie);
+        }
+    };
+    struct SSH_MSG_NEWKEYS {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_NEWKEYS;
+    };
     using message_type = variant<SSH_MSG_DEBUG>;
 
     //
@@ -368,24 +403,12 @@ struct ssh2 {
         co_await s.async_send(client_id);
         auto server_id = co_await receive_hello(s);
 
-        using hash_type = sha256;
-        hash_type h;
-        //decltype(h.digest()) session_id;
-
-        auto add_string = [&](auto &&data) {
-            length_type sz = data.size();
-            h.update((u8 *)&sz, sizeof(sz));
-            h.update(data);
-        };
-        add_string(client_id.substr(0, client_id.size() - 2));
-        add_string(server_id.substr(0, server_id.size() - 2));
-
         auto server_kex = co_await receive_packet(s);
         stream skr{ server_kex };
         packet &skp = skr;
         {
             message_id &type = skr;
-            u8 cookie[16];
+            cookie_type cookie;
             skr.read(cookie);
             std::string_view kex_algorithms = skr;
             std::string_view server_host_key_algorithms = skr;
@@ -402,42 +425,32 @@ struct ssh2 {
             });
         }
 
-        {
-            u8 cookie[16];
-            get_random_secure_bytes(cookie);
-            string_list kex_algorithms;
-            visit(kex, [&](auto &k) { kex_algorithms += k.name; });
-            string_list server_host_key_algorithms;
-            visit(server_key, [&](auto &sk) { server_host_key_algorithms += sk.name; });
-            string_list_pair encryption_algorithms;
-            visit(ea, [&](auto &ea) { encryption_algorithms += ea.name; });
-            //encryption_algorithms += "aes256-ctr"sv;
-            //encryption_algorithms += "aes256-cbc"sv; // 128, 192
-            //encryption_algorithms += "aes128-gcm@openssh.com"sv;
-            //encryption_algorithms += "aes256-gcm@openssh.com"sv;
-            string_list_pair mac_algorithms;
-            //mac_algorithms += "hmac-sha2-256"sv;
-            //mac_algorithms += "hmac-sha2-512"sv;
-            string_list_pair compression_algorithms;
-            compression_algorithms += "none"sv;
-            string_list_pair languages;
-            u8 first_kex_packet_follows{0};
-            u32 reserved{};
 
-            send_buffers kex_buffers{ message_id::SSH_MSG_KEXINIT };
-            auto &buffers = kex_buffers;
-            buffers.emplace_back(cookie, sizeof(cookie));
-            buffers.emplace_back(kex_algorithms);
-            buffers.emplace_back(server_host_key_algorithms);
-            buffers.emplace_back(encryption_algorithms);
-            buffers.emplace_back(mac_algorithms);
-            buffers.emplace_back(compression_algorithms);
-            buffers.emplace_back(languages);
-            buffers.emplace_back(&first_kex_packet_follows, sizeof(first_kex_packet_follows));
-            buffers.emplace_back(&reserved, sizeof(reserved));
+        using hash_type = sha256;
+        hash_type h;
+
+        auto add_string = [&](auto &&data) {
+            length_type sz = data.size();
+            h.update((u8 *)&sz, sizeof(sz));
+            h.update(data);
+        };
+        add_string(client_id.substr(0, client_id.size() - 2));
+        add_string(server_id.substr(0, server_id.size() - 2));
+
+        {
+            SSH_MSG_KEXINIT m;
+            visit(kex, [&](auto &k) { m.kex_algorithms += k.name; });
+            visit(server_key, [&](auto &sk) { m.server_host_key_algorithms += sk.name; });
+            visit(ea, [&](auto &ea) { m.encryption_algorithms += ea.name; });
+            m.compression_algorithms += "none"sv;
+
+            send_buffers buffers = m;
             co_await send(s, buffers);
-            kex_buffers.payload_hash(h); // I_C
+            buffers.payload_hash(h); // I_Client
         }
+
+        auto I_Server = skp.payload_full();
+        add_string(I_Server);
 
         {
             SSH_MSG_KEX_ECDH_INIT m; // this struct may be different for other kex
@@ -451,7 +464,6 @@ struct ssh2 {
         }
 
         {
-
             auto server_kex_reply = co_await expect_packet(s, message_id::SSH_MSG_KEX_ECDH_REPLY);
             stream skr{server_kex_reply};
             packet &p = skr;
@@ -464,18 +476,14 @@ struct ssh2 {
             std::string_view host_sig_type = skr;
             std::string_view host_sig = skr;
 
+            // shared secret
             auto K_mpint = visit(kex, [&](auto &k) {
                 auto K = k.shared_secret(dh_pubk);
                 return bytes_to_bigint(K).to_ssh_mpint_string();
             });
-            {
-                send_buffers buffers{ message_id::SSH_MSG_NEWKEYS };
-                co_await send(s, buffers);
-            }
+            co_await send_message(s, SSH_MSG_NEWKEYS{});
             co_await expect_packet(s, message_id::SSH_MSG_NEWKEYS);
 
-            auto I_S = skp.payload_full();
-            add_string(I_S);
             h.update(((u8 *)&host_key_length), host_key_length + sizeof(host_key_length));
 
             visit(kex, [&](auto &k) {
@@ -504,7 +512,7 @@ struct ssh2 {
                 return h;
             };
             auto next_pair = [&]() {
-                return pair<decltype(hash_type::digest(letter))>{next_hash(), next_hash()};
+                return pair<hash_type::digest_type>{next_hash(), next_hash()};
             };
             auto initial_iv = next_pair();
             visit(kex, [&](auto &k) { k.encryption_key = next_pair(); });
@@ -685,11 +693,8 @@ struct ssh2 {
         int a = 5;
         a++;
     }
-    awaitable<void> send_message(auto &s, auto &m) {
-        send_buffers buffers{ m.message_id };
-        template for (auto &&v : m) {
-            buffers.emplace_back(v);
-        }
+    awaitable<void> send_message(auto &s, auto &&m) {
+        send_buffers buffers{ m };
         co_await send(s, buffers);
     }
     awaitable<void> send(auto &s, auto &buffers) {
