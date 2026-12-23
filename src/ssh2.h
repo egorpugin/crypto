@@ -304,7 +304,13 @@ struct ssh2 {
         using curve_type = curve25519;
 
         curve_type ec;
+
+        hash_type h;
+        hash_type h_base;
+
+        pair<hash_type::digest_type> initial_iv;
         pair<hash_type::digest_type> encryption_key;
+        pair<hash_type::digest_type> integrity_key;
 
         curve25519_sha256() {
             ec.private_key();
@@ -323,11 +329,6 @@ struct ssh2 {
             return ec.shared_secret(peer_pubk);
         }
     };
-    struct curve448_sha512 {
-        static inline constexpr auto name = "curve448-sha512"sv;
-        using hash_type = sha512;
-    };
-    //kex_algorithms += "curve448-sha512"sv; // we dont have curve448 yet
     using key_exchange_algorithm_type = variant<curve25519_sha256>;
 
     key_exchange_algorithm_type kex;
@@ -441,6 +442,31 @@ struct ssh2 {
         co_await s.async_send(client_id);
         auto server_id = co_await receive_hello(s);
 
+        auto add_string = [&](auto &&data) {
+            visit(kex, [&](auto &k) {
+                length_type sz = data.size();
+                k.h.update((u8 *)&sz, sizeof(sz));
+                k.h.update(data);
+            });
+        };
+        add_string(client_id.substr(0, client_id.size() - 2));
+        add_string(server_id.substr(0, server_id.size() - 2));
+
+        {
+            SSH_MSG_KEXINIT m;
+            visit(kex, [&](auto &k) { m.kex_algorithms += k.name; });
+            visit(server_key, [&](auto &sk) {
+                m.server_host_key_algorithms += sk.name;
+                });
+            visit(ea, [&](auto &ea) { m.encryption_algorithms += ea.name; });
+            m.compression_algorithms += "none"sv;
+
+            send_buffers buffers = m;
+            co_await send(s, buffers);
+            visit(kex, [&](auto &k) { buffers.payload_hash(k.h); }); // I_C(lient)
+        }
+
+        // after client's (some allows, github.com does not allow server to be first)
         auto server_kex = co_await receive_packet(s);
         stream skr{ server_kex };
         packet &skp = skr;
@@ -461,32 +487,8 @@ struct ssh2 {
             });
         }
 
-
-        using hash_type = sha256;
-        hash_type h;
-
-        auto add_string = [&](auto &&data) {
-            length_type sz = data.size();
-            h.update((u8 *)&sz, sizeof(sz));
-            h.update(data);
-        };
-        add_string(client_id.substr(0, client_id.size() - 2));
-        add_string(server_id.substr(0, server_id.size() - 2));
-
-        {
-            SSH_MSG_KEXINIT m;
-            visit(kex, [&](auto &k) { m.kex_algorithms += k.name; });
-            visit(server_key, [&](auto &sk) { m.server_host_key_algorithms += sk.name; });
-            visit(ea, [&](auto &ea) { m.encryption_algorithms += ea.name; });
-            m.compression_algorithms += "none"sv;
-
-            send_buffers buffers = m;
-            co_await send(s, buffers);
-            buffers.payload_hash(h); // I_Client
-        }
-
         auto I_Server = skp.payload_full();
-        add_string(I_Server);
+        add_string(I_Server); // I_S
 
         {
             SSH_MSG_KEX_ECDH_INIT m; // this struct may be different for other kex
@@ -500,6 +502,7 @@ struct ssh2 {
         }
 
         {
+            //auto server_kex_reply = co_await expect_message(s, message_id::SSH_MSG_KEX_ECDH_REPLY);
             auto server_kex_reply = co_await expect_packet(s, message_id::SSH_MSG_KEX_ECDH_REPLY);
             stream skr{server_kex_reply};
             packet &p = skr;
@@ -510,45 +513,47 @@ struct ssh2 {
             co_await send_message(s, SSH_MSG_NEWKEYS{});
             co_await expect_packet(s, message_id::SSH_MSG_NEWKEYS);
 
-            add_string(m.host_key);
-
-            visit(kex, [&](auto &k) {
-                auto pubk = k.public_key();
-                add_string(pubk);
-            });
-            add_string(m.public_key);
+            add_string(m.host_key); // K_S
+            visit(kex, [&](auto &k) { add_string(k.public_key()); }); // Q_C
+            add_string(m.public_key); // Q_S
 
             // shared secret
             auto K_mpint = visit(kex, [&](auto &k) {
                 auto K = k.shared_secret(m.public_key);
                 return bytes_to_bigint(K).to_ssh_mpint_string();
             });
-            h.update(K_mpint);
-            auto H = h.digest();
+            auto H = visit(kex, [&](auto &k) {
+                k.h.update(K_mpint); // K
+                return k.h.digest();
+            });
             auto session_id = H;
             //print_buffer("kexhash", H);
 
             visit(server_key, [&](auto &sk) { sk.verify(m.host_key_raw(), session_id, m.signature_raw()); });
 
-            hash_type h_base;
-            h_base.update(K_mpint);
-            h_base.update(session_id);
+            auto h_base = visit(kex, [&](auto &k) {
+                k.h_base.update(K_mpint);
+                k.h_base.update(session_id);
 
-            auto letter = "A"s;
-            auto next_hash = [&]() {
-                auto hh = h_base;
-                hh.update(letter);
-                hh.update(session_id);
-                auto h = hh.digest();
-                ++letter[0];
-                return h;
-            };
-            auto next_pair = [&]() {
-                return pair<hash_type::digest_type>{next_hash(), next_hash()};
-            };
-            auto initial_iv = next_pair();
-            visit(kex, [&](auto &k) { k.encryption_key = next_pair(); });
-            auto integrity_key = next_pair();
+                auto letter = "A"s;
+                auto next_hash = [&]() {
+                    auto hh = k.h_base;
+                    hh.update(letter);
+                    hh.update(session_id);
+                    auto h = hh.digest();
+                    ++letter[0];
+                    return h;
+                };
+                auto next_pair = [&]() {
+                    return pair<decltype(next_hash())>{next_hash(), next_hash()};
+                };
+
+                k.initial_iv = next_pair();
+                k.encryption_key = next_pair();
+                k.integrity_key = next_pair();
+
+                return k.h_base;
+            });
 
             {
                 send_buffers buffers{ message_id::SSH_MSG_SERVICE_REQUEST };
@@ -567,7 +572,7 @@ struct ssh2 {
             auto method = "publickey"sv;
 
             // no sig
-            /*{
+            {
                 send_buffers buffers{ message_id::SSH_MSG_USERAUTH_REQUEST };
                 string_list sla[10];
                 int slp{};
@@ -600,7 +605,7 @@ struct ssh2 {
                     sl += raw;
                     buffers.emplace_back(sl);
                 }
-                co_await send(s, buffers, cs_len, cs);
+                co_await send2(s, buffers, h_base);
 
                 auto pkt = co_await receive_packet(s, h_base);
                 auto &p = *(packet *)pkt.data();
@@ -611,7 +616,7 @@ struct ssh2 {
                 if (p.payload()->packet_type != message_id::SSH_MSG_USERAUTH_PK_OK) {
                     throw std::runtime_error{"auth error"};
                 }
-            }*/
+            }
 
             send_buffers_raw sig_buffers;
             message_id packet_type{ message_id::SSH_MSG_USERAUTH_REQUEST };
@@ -717,9 +722,6 @@ struct ssh2 {
 
 
             }
-
-            int a = 5;
-            a++;
         }
 
         int a = 5;
@@ -773,7 +775,9 @@ struct ssh2 {
             to_recv -= recvbuf_bytes - sizeof(packet::length);
             recvbuf_bytes = 0;
         }
-        co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv});
+        if (to_recv) {
+            co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv});
+        }
         ++sequence.server_to_client;
         co_return std::string{ (char*)recvbuf, p.length };
     }
