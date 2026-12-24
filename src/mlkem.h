@@ -148,7 +148,7 @@ public:
     static zq_t random(randomshake::randomshake_t<bit_security_level>& csprng)
     {
       uint16_t res = 0;
-      csprng.generate(std::span(reinterpret_cast<uint8_t*>(&res), sizeof(res)));
+      csprng.generate(std::span(reinterpret_cast<u8*>(&res), sizeof(res)));
 
       return zq_t::from_non_reduced(static_cast<uint32_t>(res));
     }*/
@@ -385,7 +385,7 @@ constexpr void sample_ntt(auto &hasher, std::span<ml_kem_field::zq_t, ml_kem_ntt
     constexpr size_t n = poly.size();
 
     size_t coeff_idx = 0;
-    array<std::decay_t<decltype(hasher)>::rate / std::numeric_limits<uint8_t>::digits> buf{};
+    array<std::decay_t<decltype(hasher)>::rate / std::numeric_limits<u8>::digits> buf{};
 
     while (coeff_idx < n) {
         hasher.squeeze(buf);
@@ -412,7 +412,7 @@ constexpr void sample_ntt(auto &hasher, std::span<ml_kem_field::zq_t, ml_kem_ntt
 //
 // See step (3-7) of algorithm 13 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t k, bool transpose>
-constexpr void generate_matrix(std::span<ml_kem_field::zq_t, k * k * ml_kem_ntt::N> mat, std::span<const uint8_t, 32> rho)
+constexpr void generate_matrix(std::span<ml_kem_field::zq_t, k * k * ml_kem_ntt::N> mat, std::span<const u8, 32> rho)
     requires(ml_kem_params::check_k(k))
 {
     array<rho.size() + 2> xof_in{};
@@ -423,11 +423,11 @@ constexpr void generate_matrix(std::span<ml_kem_field::zq_t, k * k * ml_kem_ntt:
             const size_t off = (i * k + j) * ml_kem_ntt::N;
 
             if constexpr (transpose) {
-                xof_in[32] = static_cast<uint8_t>(i);
-                xof_in[33] = static_cast<uint8_t>(j);
+                xof_in[32] = static_cast<u8>(i);
+                xof_in[33] = static_cast<u8>(j);
             } else {
-                xof_in[32] = static_cast<uint8_t>(j);
-                xof_in[33] = static_cast<uint8_t>(i);
+                xof_in[32] = static_cast<u8>(j);
+                xof_in[33] = static_cast<u8>(i);
             }
 
             shake<128> hasher;
@@ -445,23 +445,23 @@ constexpr void generate_matrix(std::span<ml_kem_field::zq_t, k * k * ml_kem_ntt:
 //
 // See algorithm 8 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t eta>
-constexpr void sample_poly_cbd(std::span<const uint8_t, 64 * eta> prf, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
+constexpr void sample_poly_cbd(std::span<const u8, 64 * eta> prf, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
     requires(ml_kem_params::check_eta(eta))
 {
     if constexpr (eta == 2) {
         static_assert(eta == 2, "η must be 2 !");
 
         constexpr size_t till = 64 * eta;
-        constexpr uint8_t mask8 = 0b01010101;
-        constexpr uint8_t mask2 = 0b11;
+        constexpr u8 mask8 = 0b01010101;
+        constexpr u8 mask2 = 0b11;
 
         for (size_t i = 0; i < till; i++) {
             const size_t poff = i << 1;
-            const uint8_t word = prf[i];
+            const u8 word = prf[i];
 
-            const uint8_t t0 = (word >> 0) & mask8;
-            const uint8_t t1 = (word >> 1) & mask8;
-            const uint8_t t2 = t0 + t1;
+            const u8 t0 = (word >> 0) & mask8;
+            const u8 t1 = (word >> 1) & mask8;
+            const u8 t2 = t0 + t1;
 
             poly[poff + 0] = ml_kem_field::zq_t((t2 >> 0) & mask2) - ml_kem_field::zq_t((t2 >> 2) & mask2);
             poly[poff + 1] = ml_kem_field::zq_t((t2 >> 4) & mask2) - ml_kem_field::zq_t((t2 >> 6) & mask2);
@@ -495,7 +495,7 @@ constexpr void sample_poly_cbd(std::span<const uint8_t, 64 * eta> prf, std::span
 
 // Sample a polynomial vector from Bη, following step (8-11) of algorithm 13 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t k, size_t eta>
-constexpr void generate_vector(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec, std::span<const uint8_t, 32> sigma, const uint8_t nonce)
+constexpr void generate_vector(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec, std::span<const u8, 32> sigma, const u8 nonce)
     requires((k == 1) || ml_kem_params::check_k(k))
 {
     array<64 * eta> prf_out{};
@@ -505,7 +505,7 @@ constexpr void generate_vector(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> 
     for (size_t i = 0; i < k; i++) {
         const size_t off = i * ml_kem_ntt::N;
 
-        prf_in[32] = nonce + static_cast<uint8_t>(i);
+        prf_in[32] = nonce + static_cast<u8>(i);
 
         shake<256> hasher;
         hasher.update(prf_in);
@@ -522,7 +522,7 @@ constexpr void generate_vector(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> 
 //
 // See algorithm 5 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t l>
-constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, std::span<uint8_t, 32 * l> arr)
+constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, std::span<u8, 32 * l> arr)
     requires(ml_kem_params::check_l(l))
 {
     std::fill(arr.begin(), arr.end(), 0);
@@ -533,10 +533,10 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t off = i << 3;
-            arr[i] = (static_cast<uint8_t>(poly[off + 7].raw() & one) << 7) | (static_cast<uint8_t>(poly[off + 6].raw() & one) << 6) |
-                     (static_cast<uint8_t>(poly[off + 5].raw() & one) << 5) | (static_cast<uint8_t>(poly[off + 4].raw() & one) << 4) |
-                     (static_cast<uint8_t>(poly[off + 3].raw() & one) << 3) | (static_cast<uint8_t>(poly[off + 2].raw() & one) << 2) |
-                     (static_cast<uint8_t>(poly[off + 1].raw() & one) << 1) | (static_cast<uint8_t>(poly[off + 0].raw() & one) << 0);
+            arr[i] = (static_cast<u8>(poly[off + 7].raw() & one) << 7) | (static_cast<u8>(poly[off + 6].raw() & one) << 6) |
+                     (static_cast<u8>(poly[off + 5].raw() & one) << 5) | (static_cast<u8>(poly[off + 4].raw() & one) << 4) |
+                     (static_cast<u8>(poly[off + 3].raw() & one) << 3) | (static_cast<u8>(poly[off + 2].raw() & one) << 2) |
+                     (static_cast<u8>(poly[off + 1].raw() & one) << 1) | (static_cast<u8>(poly[off + 0].raw() & one) << 0);
         }
     } else if constexpr (l == 4) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 1;
@@ -544,7 +544,7 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t off = i << 1;
-            arr[i] = (static_cast<uint8_t>(poly[off + 1].raw() & msk) << 4) | static_cast<uint8_t>(poly[off + 0].raw() & msk);
+            arr[i] = (static_cast<u8>(poly[off + 1].raw() & msk) << 4) | static_cast<u8>(poly[off + 0].raw() & msk);
         }
     } else if constexpr (l == 5) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 3;
@@ -567,11 +567,11 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
             const auto t6 = poly[poff + 6].raw();
             const auto t7 = poly[poff + 7].raw();
 
-            arr[boff + 0] = (static_cast<uint8_t>(t1 & mask3) << 5) | (static_cast<uint8_t>(t0 & mask5) << 0);
-            arr[boff + 1] = (static_cast<uint8_t>(t3 & mask1) << 7) | (static_cast<uint8_t>(t2 & mask5) << 2) | static_cast<uint8_t>((t1 >> 3) & mask2);
-            arr[boff + 2] = (static_cast<uint8_t>(t4 & mask4) << 4) | static_cast<uint8_t>((t3 >> 1) & mask4);
-            arr[boff + 3] = (static_cast<uint8_t>(t6 & mask2) << 6) | (static_cast<uint8_t>(t5 & mask5) << 1) | static_cast<uint8_t>((t4 >> 4) & mask1);
-            arr[boff + 4] = (static_cast<uint8_t>(t7 & mask5) << 3) | static_cast<uint8_t>((t6 >> 2) & mask3);
+            arr[boff + 0] = (static_cast<u8>(t1 & mask3) << 5) | (static_cast<u8>(t0 & mask5) << 0);
+            arr[boff + 1] = (static_cast<u8>(t3 & mask1) << 7) | (static_cast<u8>(t2 & mask5) << 2) | static_cast<u8>((t1 >> 3) & mask2);
+            arr[boff + 2] = (static_cast<u8>(t4 & mask4) << 4) | static_cast<u8>((t3 >> 1) & mask4);
+            arr[boff + 3] = (static_cast<u8>(t6 & mask2) << 6) | (static_cast<u8>(t5 & mask5) << 1) | static_cast<u8>((t4 >> 4) & mask1);
+            arr[boff + 4] = (static_cast<u8>(t7 & mask5) << 3) | static_cast<u8>((t6 >> 2) & mask3);
         }
     } else if constexpr (l == 10) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 2;
@@ -588,11 +588,11 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
             const auto t2 = poly[poff + 2].raw();
             const auto t3 = poly[poff + 3].raw();
 
-            arr[boff + 0] = static_cast<uint8_t>(t0);
-            arr[boff + 1] = static_cast<uint8_t>((t1 & mask6) << 2) | static_cast<uint8_t>((t0 >> 8) & mask2);
-            arr[boff + 2] = static_cast<uint8_t>((t2 & mask4) << 4) | static_cast<uint8_t>((t1 >> 6) & mask4);
-            arr[boff + 3] = static_cast<uint8_t>((t3 & mask2) << 6) | static_cast<uint8_t>((t2 >> 4) & mask6);
-            arr[boff + 4] = static_cast<uint8_t>(t3 >> 2);
+            arr[boff + 0] = static_cast<u8>(t0);
+            arr[boff + 1] = static_cast<u8>((t1 & mask6) << 2) | static_cast<u8>((t0 >> 8) & mask2);
+            arr[boff + 2] = static_cast<u8>((t2 & mask4) << 4) | static_cast<u8>((t1 >> 6) & mask4);
+            arr[boff + 3] = static_cast<u8>((t3 & mask2) << 6) | static_cast<u8>((t2 >> 4) & mask6);
+            arr[boff + 4] = static_cast<u8>(t3 >> 2);
         }
     } else if constexpr (l == 11) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 3;
@@ -618,17 +618,17 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
             const auto t6 = poly[poff + 6].raw();
             const auto t7 = poly[poff + 7].raw();
 
-            arr[boff + 0] = static_cast<uint8_t>(t0 & mask8);
-            arr[boff + 1] = static_cast<uint8_t>((t1 & mask5) << 3) | static_cast<uint8_t>((t0 >> 8) & mask3);
-            arr[boff + 2] = static_cast<uint8_t>((t2 & mask2) << 6) | static_cast<uint8_t>((t1 >> 5) & mask6);
-            arr[boff + 3] = static_cast<uint8_t>((t2 >> 2) & mask8);
-            arr[boff + 4] = static_cast<uint8_t>((t3 & mask7) << 1) | static_cast<uint8_t>((t2 >> 10) & mask1);
-            arr[boff + 5] = static_cast<uint8_t>((t4 & mask4) << 4) | static_cast<uint8_t>((t3 >> 7) & mask4);
-            arr[boff + 6] = static_cast<uint8_t>((t5 & mask1) << 7) | static_cast<uint8_t>((t4 >> 4) & mask7);
-            arr[boff + 7] = static_cast<uint8_t>((t5 >> 1) & mask8);
-            arr[boff + 8] = static_cast<uint8_t>((t6 & mask6) << 2) | static_cast<uint8_t>((t5 >> 9) & mask2);
-            arr[boff + 9] = static_cast<uint8_t>((t7 & mask3) << 5) | static_cast<uint8_t>((t6 >> 6) & mask5);
-            arr[boff + 10] = static_cast<uint8_t>((t7 >> 3) & mask8);
+            arr[boff + 0] = static_cast<u8>(t0 & mask8);
+            arr[boff + 1] = static_cast<u8>((t1 & mask5) << 3) | static_cast<u8>((t0 >> 8) & mask3);
+            arr[boff + 2] = static_cast<u8>((t2 & mask2) << 6) | static_cast<u8>((t1 >> 5) & mask6);
+            arr[boff + 3] = static_cast<u8>((t2 >> 2) & mask8);
+            arr[boff + 4] = static_cast<u8>((t3 & mask7) << 1) | static_cast<u8>((t2 >> 10) & mask1);
+            arr[boff + 5] = static_cast<u8>((t4 & mask4) << 4) | static_cast<u8>((t3 >> 7) & mask4);
+            arr[boff + 6] = static_cast<u8>((t5 & mask1) << 7) | static_cast<u8>((t4 >> 4) & mask7);
+            arr[boff + 7] = static_cast<u8>((t5 >> 1) & mask8);
+            arr[boff + 8] = static_cast<u8>((t6 & mask6) << 2) | static_cast<u8>((t5 >> 9) & mask2);
+            arr[boff + 9] = static_cast<u8>((t7 & mask3) << 5) | static_cast<u8>((t6 >> 6) & mask5);
+            arr[boff + 10] = static_cast<u8>((t7 >> 3) & mask8);
         }
     } else {
         static_assert(l == 12, "l must be equal to 12 !");
@@ -643,9 +643,9 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
             const auto t0 = poly[poff + 0].raw();
             const auto t1 = poly[poff + 1].raw();
 
-            arr[boff + 0] = static_cast<uint8_t>(t0);
-            arr[boff + 1] = static_cast<uint8_t>((t1 & mask4) << 4) | static_cast<uint8_t>((t0 >> 8) & mask4);
-            arr[boff + 2] = static_cast<uint8_t>(t1 >> 4);
+            arr[boff + 0] = static_cast<u8>(t0);
+            arr[boff + 1] = static_cast<u8>((t1 & mask4) << 4) | static_cast<u8>((t0 >> 8) & mask4);
+            arr[boff + 2] = static_cast<u8>(t1 >> 4);
         }
     }
 }
@@ -655,16 +655,16 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
 //
 // See algorithm 6 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t l>
-constexpr void decode(std::span<const uint8_t, 32 * l> arr, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
+constexpr void decode(std::span<const u8, 32 * l> arr, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
     requires(ml_kem_params::check_l(l))
 {
     if constexpr (l == 1) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 3;
-        constexpr uint8_t one = 0b1;
+        constexpr u8 one = 0b1;
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t off = i << 3;
-            const uint8_t byte = arr[i];
+            const u8 byte = arr[i];
 
             poly[off + 0] = ml_kem_field::zq_t((byte >> 0) & one);
             poly[off + 1] = ml_kem_field::zq_t((byte >> 1) & one);
@@ -677,22 +677,22 @@ constexpr void decode(std::span<const uint8_t, 32 * l> arr, std::span<ml_kem_fie
         }
     } else if constexpr (l == 4) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 1;
-        constexpr uint8_t mask = 0b1111;
+        constexpr u8 mask = 0b1111;
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t off = i << 1;
-            const uint8_t byte = arr[i];
+            const u8 byte = arr[i];
 
             poly[off + 0] = ml_kem_field::zq_t((byte >> 0) & mask);
             poly[off + 1] = ml_kem_field::zq_t((byte >> 4) & mask);
         }
     } else if constexpr (l == 5) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 3;
-        constexpr uint8_t mask5 = 0b11111;
-        constexpr uint8_t mask4 = 0b1111;
-        constexpr uint8_t mask3 = 0b111;
-        constexpr uint8_t mask2 = 0b11;
-        constexpr uint8_t mask1 = 0b1;
+        constexpr u8 mask5 = 0b11111;
+        constexpr u8 mask4 = 0b1111;
+        constexpr u8 mask3 = 0b111;
+        constexpr u8 mask2 = 0b11;
+        constexpr u8 mask1 = 0b1;
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t poff = i << 3;
@@ -718,9 +718,9 @@ constexpr void decode(std::span<const uint8_t, 32 * l> arr, std::span<ml_kem_fie
         }
     } else if constexpr (l == 10) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 2;
-        constexpr uint8_t mask6 = 0b111111;
-        constexpr uint8_t mask4 = 0b1111;
-        constexpr uint8_t mask2 = 0b11;
+        constexpr u8 mask6 = 0b111111;
+        constexpr u8 mask4 = 0b1111;
+        constexpr u8 mask2 = 0b11;
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t poff = i << 2;
@@ -738,13 +738,13 @@ constexpr void decode(std::span<const uint8_t, 32 * l> arr, std::span<ml_kem_fie
         }
     } else if constexpr (l == 11) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 3;
-        constexpr uint8_t mask7 = 0b1111111;
-        constexpr uint8_t mask6 = 0b111111;
-        constexpr uint8_t mask5 = 0b11111;
-        constexpr uint8_t mask4 = 0b1111;
-        constexpr uint8_t mask3 = 0b111;
-        constexpr uint8_t mask2 = 0b11;
-        constexpr uint8_t mask1 = 0b1;
+        constexpr u8 mask7 = 0b1111111;
+        constexpr u8 mask6 = 0b111111;
+        constexpr u8 mask5 = 0b11111;
+        constexpr u8 mask4 = 0b1111;
+        constexpr u8 mask3 = 0b111;
+        constexpr u8 mask2 = 0b11;
+        constexpr u8 mask1 = 0b1;
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t poff = i << 3;
@@ -774,7 +774,7 @@ constexpr void decode(std::span<const uint8_t, 32 * l> arr, std::span<ml_kem_fie
         static_assert(l == 12, "l must be equal to 12 !");
 
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 1;
-        constexpr uint8_t mask4 = 0b1111;
+        constexpr u8 mask4 = 0b1111;
 
         for (size_t i = 0; i < itr_cnt; i++) {
             const size_t poff = i << 1;
@@ -933,11 +933,11 @@ constexpr void poly_vec_sub_from(std::span<const ml_kem_field::zq_t, k * ml_kem_
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials, this routine encodes each of those polynomials into 32 x l -bytes,
 // writing to a (k x 32 x l) -bytes destination array.
 template <size_t k, size_t l>
-constexpr void poly_vec_encode(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<uint8_t, k * 32 * l> dst)
+constexpr void poly_vec_encode(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<u8, k * 32 * l> dst)
     requires(ml_kem_params::check_k(k))
 {
     using poly_t = std::span<const ml_kem_field::zq_t, src.size() / k>;
-    using serialized_t = std::span<uint8_t, dst.size() / k>;
+    using serialized_t = std::span<u8, dst.size() / k>;
 
     for (size_t i = 0; i < k; i++) {
         const size_t off0 = i * ml_kem_ntt::N;
@@ -950,10 +950,10 @@ constexpr void poly_vec_encode(std::span<const ml_kem_field::zq_t, k * ml_kem_nt
 // Given a byte array of length (k x 32 x l) -bytes, this routine decodes them into k degree-255 polynomials, writing them to a
 // column vector of dimension `k x 1`.
 template <size_t k, size_t l>
-constexpr void poly_vec_decode(std::span<const uint8_t, k * 32 * l> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst)
+constexpr void poly_vec_decode(std::span<const u8, k * 32 * l> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst)
     requires(ml_kem_params::check_k(k))
 {
-    using serialized_t = std::span<const uint8_t, src.size() / k>;
+    using serialized_t = std::span<const u8, src.size() / k>;
     using poly_t = std::span<ml_kem_field::zq_t, dst.size() / k>;
 
     for (size_t i = 0; i < k; i++) {
@@ -1043,10 +1043,10 @@ namespace ml_kem_utils {
 // Given two byte arrays of equal length, this routine can be used for comparing them in constant-time,
 // producing truth value (0xffffffff) in case of equality, otherwise it returns false value (0x00000000).
 template <size_t n>
-constexpr uint32_t ct_memcmp(std::span<const uint8_t, n> bytes0, std::span<const uint8_t, n> bytes1) {
+constexpr uint32_t ct_memcmp(std::span<const u8, n> bytes0, std::span<const u8, n> bytes1) {
     uint32_t flag = -1u;
     for (size_t i = 0; i < n; i++) {
-        flag &= subtle::ct_eq<uint8_t, uint32_t>(bytes0[i], bytes1[i]);
+        flag &= subtle::ct_eq<u8, uint32_t>(bytes0[i], bytes1[i]);
     }
 
     return flag;
@@ -1058,7 +1058,7 @@ constexpr uint32_t ct_memcmp(std::span<const uint8_t, n> bytes0, std::span<const
 //
 // In simple words, `sink = cond ? source0 ? source1`
 template <size_t n>
-constexpr void ct_cond_memcpy(const uint32_t cond, std::span<uint8_t, n> sink, std::span<const uint8_t, n> source0, std::span<const uint8_t, n> source1) {
+constexpr void ct_cond_memcpy(const uint32_t cond, std::span<u8, n> sink, std::span<const u8, n> source0, std::span<const u8, n> source1) {
     for (size_t i = 0; i < n; i++) {
         sink[i] = subtle::ct_select(cond, source0[i], source1[i]);
     }
@@ -1098,11 +1098,18 @@ struct mlkem_base {
         get_random_secure_bytes(z);
         ml_kem_keygen(d, z);
     }
+    auto public_key() {
+        return public_key_;
+    }
+    auto shared_secret(bytes_concept peer_public_key) {
+        array<shared_secret_byte_len> ss;
+        decapsulate(peer_public_key, ss);
+        return ss;
+    }
+
     // ML-KEM key generation algorithm, generating byte serialized public key and secret key, given 32 -bytes seed `d` and `z`.
     // See algorithm 16 defined in ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
-    constexpr void ml_kem_keygen(auto &&d, // used in CPA-PKE
-                                 auto &&z  // used in CCA-KEM
-    ) {
+    constexpr void ml_kem_keygen(auto &&d, auto &&z) {
         std::span pubkey{public_key_};
         std::span seckey{private_key_};
 
@@ -1140,7 +1147,7 @@ struct mlkem_base {
         std::array<ml_kem_field::zq_t, k * k * ml_kem_ntt::N> A_prime{};
         ml_kem_utils::generate_matrix<k, false>(A_prime, rho);
 
-        uint8_t N = 0;
+        u8 N = 0;
 
         std::array<ml_kem_field::zq_t, k * ml_kem_ntt::N> s{};
         ml_kem_utils::generate_vector<k, eta1>(s, sigma, N);
@@ -1167,10 +1174,10 @@ struct mlkem_base {
         ml_kem_utils::poly_vec_encode<k, 12>(s, seckey);
     }
 
-    // Given seed `m` and a ML-KEM-512 public key, this routine computes a ML-KEM-512 cipher text and a fixed size shared secret.
-    // If, input ML-KEM-512 public key is malformed, encapsulation will fail, returning false.
-    [[nodiscard("If public key is malformed, encapsulation fails")]] constexpr bool
-    encapsulate(std::span<const uint8_t, 32> m, std::span<uint8_t, pke_cipher_text_len> cipher, std::span<uint8_t, shared_secret_byte_len> shared_secret) {
+    // Given seed `m` and a ML-KEM public key, this routine computes a ML-KEM cipher text and a fixed size shared secret.
+    // If, input ML-KEM public key is malformed, encapsulation will fail, returning false.
+    [[nodiscard("If public key is malformed, encapsulation fails")]]
+    constexpr bool encapsulate(std::span<const u8, 32> m, std::span<u8, pke_cipher_text_len> cipher, std::span<u8, shared_secret_byte_len> shared_secret) {
         return ml_kem_encapsulate(m, std::span{public_key_}, cipher, shared_secret);
     }
 
@@ -1184,9 +1191,12 @@ struct mlkem_base {
     // If invalid ML-KEM public key is input, this function execution will fail, returning false.
     //
     // See algorithm 17 defined in ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
-    [[nodiscard("Use result, it might fail because of malformed input public key")]] constexpr bool
-    ml_kem_encapsulate(std::span<const uint8_t, 32> m, std::span<const uint8_t, kem_pubkey_size> pubkey, std::span<uint8_t, pke_cipher_text_len> cipher,
-                       std::span<uint8_t, shared_secret_byte_len> shared_secret) {
+    [[nodiscard("Use result, it might fail because of malformed input public key")]]
+    constexpr bool ml_kem_encapsulate(
+        std::span<const u8, 32> m,
+        std::span<const u8, kem_pubkey_size> pubkey,
+        std::span<u8, pke_cipher_text_len> cipher,
+        std::span<u8, shared_secret_byte_len> shared_secret) {
         array<m.size() + sha3<256>::digest_size_bytes> g_in{};
         array<sha3<512>::digest_size_bytes> g_out{};
 
@@ -1227,10 +1237,12 @@ struct mlkem_base {
     // If modulus check, as described in point (2) of section 7.2 of ML-KEM standard, fails, it returns false.
     //
     // See algorithm 14 of K-PKE specification https://doi.org/10.6028/NIST.FIPS.203.
-    [[nodiscard("Use result of modulus check on public key")]] constexpr bool k_pke_encrypt(std::span<const uint8_t, kem_pubkey_size> pubkey,
-                                                                                            std::span<const uint8_t, 32> msg,
-                                                                                            std::span<const uint8_t, 32> rcoin,
-                                                                                            std::span<uint8_t, kem_cipher_text_len> ctxt) {
+    [[nodiscard("Use result of modulus check on public key")]]
+    constexpr bool k_pke_encrypt(
+        std::span<const u8, kem_pubkey_size> pubkey,
+        std::span<const u8, 32> msg,
+        std::span<const u8, 32> rcoin,
+        std::span<u8, kem_cipher_text_len> ctxt) {
         constexpr size_t pkoff = k * 12 * 32;
         auto encoded_t_prime_in_pubkey = pubkey.template subspan<0, pkoff>();
         auto rho = pubkey.template subspan<pkoff, 32>();
@@ -1241,7 +1253,7 @@ struct mlkem_base {
         ml_kem_utils::poly_vec_decode<k, 12>(encoded_t_prime_in_pubkey, t_prime);
         ml_kem_utils::poly_vec_encode<k, 12>(t_prime, encoded_tprime);
 
-        using encoded_pkey_t = std::span<const uint8_t, encoded_t_prime_in_pubkey.size()>;
+        using encoded_pkey_t = std::span<const u8, encoded_t_prime_in_pubkey.size()>;
         const auto are_equal = ml_kem_utils::ct_memcmp(encoded_pkey_t(encoded_t_prime_in_pubkey), encoded_pkey_t(encoded_tprime));
         if (!are_equal) {
             // Got an invalid public key
@@ -1251,7 +1263,7 @@ struct mlkem_base {
         std::array<ml_kem_field::zq_t, k * k * ml_kem_ntt::N> A_prime{};
         ml_kem_utils::generate_matrix<k, true>(A_prime, rho);
 
-        uint8_t N = 0;
+        u8 N = 0;
 
         std::array<ml_kem_field::zq_t, k * ml_kem_ntt::N> r{};
         ml_kem_utils::generate_vector<k, eta1>(r, rcoin, N);
@@ -1296,8 +1308,8 @@ struct mlkem_base {
         return true;
     }
 
-    // Given a ML-KEM-512 secret key and a cipher text, this routine computes a fixed size shared secret.
-    constexpr void decapsulate(std::span<const uint8_t, kem_cipher_text_len> cipher, std::span<uint8_t, shared_secret_byte_len> shared_secret) {
+    // Given a ML-KEM secret key and a cipher text, this routine computes a fixed size shared secret.
+    constexpr void decapsulate(std::span<const u8, kem_cipher_text_len> cipher, std::span<u8, shared_secret_byte_len> shared_secret) {
         ml_kem_decapsulate(std::span{private_key_}, cipher, shared_secret);
     }
 
@@ -1308,8 +1320,10 @@ struct mlkem_base {
     // used for encrypting communication between two participating parties, using fast symmetric key algorithms.
     //
     // See algorithm 18 defined in ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
-    constexpr void ml_kem_decapsulate(std::span<const uint8_t, kem_privkey_size> seckey, std::span<const uint8_t, kem_cipher_text_len> cipher,
-                                      std::span<uint8_t, 32> shared_secret) {
+    constexpr void ml_kem_decapsulate(
+        std::span<const u8, kem_privkey_size> seckey,
+        std::span<const u8, kem_cipher_text_len> cipher,
+        std::span<u8, 32> shared_secret) {
         constexpr size_t sklen = k * 12 * 32;
         constexpr size_t pklen = k * 12 * 32 + 32;
         constexpr size_t ctlen = cipher.size();
@@ -1354,8 +1368,8 @@ struct mlkem_base {
         (void)k_pke_encrypt(pubkey, g_in_span0, g_out_span1, c_prime);
 
         // line 9-12 of algorithm 17, in constant-time
-        using kdf_t = std::span<const uint8_t, shared_secret.size()>;
-        const uint32_t cond = ml_kem_utils::ct_memcmp(cipher, std::span<const uint8_t, ctlen>(c_prime));
+        using kdf_t = std::span<const u8, shared_secret.size()>;
+        const uint32_t cond = ml_kem_utils::ct_memcmp(cipher, std::span<const u8, ctlen>(c_prime));
         ml_kem_utils::ct_cond_memcpy(cond, shared_secret, kdf_t(g_out_span0), kdf_t(z));
     }
 
@@ -1363,8 +1377,10 @@ struct mlkem_base {
     // was encrypted using K-PKE public key i.e. associated with this secret key.
     //
     // See algorithm 15 defined in K-PKE specification https://doi.org/10.6028/NIST.FIPS.203.
-    constexpr void k_pke_decrypt(std::span<const uint8_t, pke_privkey_size> seckey, std::span<const uint8_t, pke_cipher_text_len> ctxt,
-                                 std::span<uint8_t, 32> ptxt) {
+    constexpr void k_pke_decrypt(
+        std::span<const u8, pke_privkey_size> seckey,
+        std::span<const u8, pke_cipher_text_len> ctxt,
+        std::span<u8, 32> ptxt) {
         constexpr size_t ctxt_offset = k * du * 32;
         auto polyvec_u_in_ctxt = ctxt.template subspan<0, ctxt_offset>();
         auto poly_v_in_ctxt = ctxt.template subspan<ctxt_offset, dv * 32>();
