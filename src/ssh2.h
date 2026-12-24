@@ -27,6 +27,9 @@ struct ssh2 {
          SSH_MSG_KEX_ECDH_INIT                 =  30,
          SSH_MSG_KEX_ECDH_REPLY                =  31,
 
+         SSH_MSG_KEX_HYBRID_INIT               =  30,
+         SSH_MSG_KEX_HYBRID_REPLY              =  31,
+
          SSH_MSG_USERAUTH_REQUEST              =  50,
          SSH_MSG_USERAUTH_FAILURE              =  51,
          SSH_MSG_USERAUTH_SUCCESS              =  52,
@@ -86,6 +89,14 @@ struct ssh2 {
         auto size() const {return value.size();}
         bool contains(auto &&v) const {return value.contains(v);}
     };
+    struct string : std::string {
+        using base = std::string;
+
+        using base::base;
+        using base::operator=;
+
+        length_type length;
+    };
     template <typename T>
     struct pair {
         T client_to_server;
@@ -106,10 +117,15 @@ struct ssh2 {
         void emplace_back(bytes_concept b) {
             emplace_back(b.data(), b.size());
         }
+        void emplace_back(string &s) {
+            s.length = s.size();
+            emplace_back(s.length);
+            emplace_back((std::string&)s);
+        }
         void emplace_back(string_list &sl) {
             sl.length = sl.size();
             emplace_back(sl.length);
-            buffers.emplace_back(sl.value.data(), sl.value.size());
+            emplace_back(sl.value);
         }
         void emplace_back(string_list_pair &p) {
             emplace_back(p.client_to_server);
@@ -121,6 +137,7 @@ struct ssh2 {
         void emplace_back(const length_type &v) {
             buffers.emplace_back((const u8*)&v, sizeof(v));
         }
+        //void emplace_back(const std::string &) = delete;
         auto size() const {
             size_t sz{};
             for (auto &&b : buffers) {
@@ -152,6 +169,7 @@ struct ssh2 {
     struct send_buffers : send_buffers_raw {
         packet p;
         message_id packet_type;
+        u8 padding[256];
 
         template <typename T>
         send_buffers(T &m) requires (requires {T::message_id;}) {
@@ -169,9 +187,8 @@ struct ssh2 {
             buffers.emplace_back(&packet_type, sizeof(packet_type));
         }
         awaitable<void> send(auto &&s) {
-            u8 padding[256];
-            get_random_secure_bytes(padding);
             p.padding_length = pad_length(size());
+            get_random_secure_bytes(padding, p.padding_length);
             emplace_back(padding, p.padding_length);
             p.length = size() - sizeof(p.length);
             co_await s.async_send(buffers);
@@ -181,10 +198,9 @@ struct ssh2 {
             constexpr auto tag_size_bytes = 16;
             constexpr auto chacha20_alignment = 8;
 
-            u8 padding[256];
-            get_random_secure_bytes(padding);
             // chacha aligns on block without length field
             p.padding_length = pad_length_chacha20(size() - sizeof(p.length));
+            get_random_secure_bytes(padding, p.padding_length);
             emplace_back(padding, p.padding_length);
 
             auto sz = size();
@@ -285,11 +301,14 @@ struct ssh2 {
             auto hh = h_base;
             hh.update(key);
             auto next_key = hh.digest();
+            std::string k;
+            k.append_range(key);
+            k.append_range(next_key);
 
             u32 n[3]{};
             *(u64 *)&n[1] = std::byteswap(seq);
-            chacha20 length_cipher{ next_key.data(), (u8*)&n };
-            chacha20 payload_cipher{ key.data(), (u8 *)&n };
+            chacha20 length_cipher{ (u8*)k.data() + sizeof(chacha20::key), (u8*)&n };
+            chacha20 payload_cipher{ (u8*)k.data(), (u8 *)&n };
             payload_cipher.set_counter(1);
             return std::tuple{length_cipher, payload_cipher};
         }
@@ -321,11 +340,14 @@ struct ssh2 {
             return ec.public_key();
         }
         auto shared_secret(auto &peer_public_key) {
-            return ec.shared_secret(peer_public_key);
+            auto ss = ec.shared_secret(peer_public_key);
+            auto K = bytes_to_bigint(ss).to_ssh_mpint_string_no_size();
+            auto K_mpint = bytes_to_bigint(ss).to_ssh_mpint_string();
+            return std::tuple{K, K_mpint};
         }
         static constexpr std::string_view name() {return "curve25519-sha256"sv;}
     };
-    template <auto Name, typename MlKemType, typename CurveType, typename HashType> struct mlkem_curve_sha : kex_common<HashType> {
+    template <typename MlKemType, typename CurveType, typename HashType> struct mlkem_curve_sha : kex_common<HashType> {
         using mlkem_type = MlKemType;
         using curve_type = CurveType;
 
@@ -347,15 +369,35 @@ struct ssh2 {
         auto shared_secret(auto &peer_public_key) {
             auto s1 = ec1.shared_secret(peer_public_key.substr(0, mlkem_type::kem_cipher_text_len));
             auto s2 = ec2.shared_secret(peer_public_key.substr(mlkem_type::kem_cipher_text_len));
-            return hash_type::digest(s1, s2);
+            auto K = hash_type::digest(s1, s2);
+            auto K_mpint = bytes_to_bigint(K).to_ssh_mpint_string();
+            return std::tuple{K, K_mpint};
         }
-        static constexpr std::string_view name() {return Name;}
+
+        static auto mlkem_name() {
+            if constexpr (std::same_as<MlKemType, mlkem768>) return "mlkem768"sv;
+            if constexpr (std::same_as<MlKemType, mlkem1024>) return "mlkem1024"sv;
+            throw;
+        }
+        static auto curve_name() {
+            if constexpr (std::same_as<CurveType, curve25519>) return "x25519"sv;
+            if constexpr (std::same_as<CurveType, ec::secp256r1>) return "nistp256"sv;
+            if constexpr (std::same_as<CurveType, ec::secp384r1>) return "nistp384"sv;
+            throw;
+        }
+        static auto sha_name() {
+            if constexpr (std::same_as<HashType, sha2<256>>) return "sha256"sv;
+            if constexpr (std::same_as<HashType, sha2<384>>) return "sha384"sv;
+            //if constexpr (std::same_as<HashType, sha2<512>>) return "sha512"sv;
+            throw;
+        }
+        static auto name() {
+            return std::format("{}{}-{}", mlkem_name(), curve_name(), sha_name());
+        }
     };
-    // sometimes mlkem fails
-    using mlkem768_25519_sha256 = mlkem_curve_sha<"mlkem768x25519-sha256"_s, mlkem<768>, curve25519, sha256>;
-    using mlkem768_nistp256_sha256 = mlkem_curve_sha<"mlkem768nistp256-sha256"_s, mlkem<768>, ec::secp256r1, sha256>;
-    // always fails (mlkem? secp384r1?)
-    using mlkem1024_nistp384_sha384 = mlkem_curve_sha<"mlkem1024nistp384-sha384"_s, mlkem<1024>, ec::secp384r1, sha2<384>>;
+    using mlkem768_25519_sha256 = mlkem_curve_sha<mlkem768, curve25519, sha256>;
+    using mlkem768_nistp256_sha256 = mlkem_curve_sha<mlkem768, ec::secp256r1, sha256>;
+    using mlkem1024_nistp384_sha384 = mlkem_curve_sha<mlkem1024, ec::secp384r1, sha384>;
 
     using key_exchange_algorithm_type = variant<mlkem1024_nistp384_sha384>;
 
@@ -384,21 +426,20 @@ struct ssh2 {
         static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_DEBUG;
 
         bool always_display;
-        std::string message;
-        std::string language_tag;
+        string message;
+        string language_tag;
     };
     struct SSH_MSG_KEX_ECDH_INIT {
         static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_KEX_ECDH_INIT;
 
-        length_type length;
-        std::string bytes;
+        string bytes;
     };
     struct SSH_MSG_KEX_ECDH_REPLY {
         static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_KEX_ECDH_REPLY;
 
-        std::string host_key; // K_S, server's public host key
-        std::string public_key; // Q_S, server's ephemeral public key octet string
-        std::string signature;
+        string host_key; // K_S, server's public host key
+        string public_key; // Q_S, server's ephemeral public key octet string
+        string signature;
 
         auto host_key_raw() const {
             stream skr{host_key};
@@ -436,6 +477,62 @@ struct ssh2 {
     };
     struct SSH_MSG_NEWKEYS {
         static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_NEWKEYS;
+    };
+    struct SSH_MSG_GLOBAL_REQUEST {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_GLOBAL_REQUEST;
+
+        string request;
+        bool want_reply;
+    };
+    struct SSH_MSG_SERVICE_REQUEST {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_SERVICE_REQUEST;
+
+        string request;
+    };
+    // only with reflection
+    /*struct SSH_MSG_USERAUTH_REQUEST {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_USERAUTH_REQUEST;
+
+        string username;
+        string service_name;
+        string method_name;
+    };
+    struct SSH_MSG_SERVICE_REQUEST_pubkey : SSH_MSG_USERAUTH_REQUEST {
+        bool has_signature{};
+        string algname;
+        string pubk;
+
+        SSH_MSG_SERVICE_REQUEST_pubkey() {
+            method_name = "publickey"sv;
+        }
+    };
+    struct SSH_MSG_SERVICE_REQUEST_pubkey_with_sig : SSH_MSG_SERVICE_REQUEST_pubkey {
+        string signature;
+
+        SSH_MSG_SERVICE_REQUEST_pubkey_with_sig() {
+            has_signature = true;
+        }
+    };*/
+    struct SSH_MSG_SERVICE_REQUEST_pubkey {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_USERAUTH_REQUEST;
+
+        string username;
+        string service_name;
+        string method_name{"publickey"sv};
+        bool has_signature{};
+        string algname;
+        string pubk;
+    };
+    struct SSH_MSG_SERVICE_REQUEST_pubkey_with_sig {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_USERAUTH_REQUEST;
+
+        string username;
+        string service_name;
+        string method_name{"publickey"sv};
+        bool has_signature{1};
+        string algname;
+        string pubk;
+        string signature;
     };
     using message_type = variant<SSH_MSG_DEBUG>;
 
@@ -480,6 +577,7 @@ struct ssh2 {
         add_string(client_id.substr(0, client_id.size() - 2));
         add_string(server_id.substr(0, server_id.size() - 2));
 
+        // client first!
         {
             SSH_MSG_KEXINIT m;
             visit(kex, [&](auto &k) { m.kex_algorithms += k.name(); });
@@ -492,7 +590,7 @@ struct ssh2 {
             visit(kex, [&](auto &k) { buffers.payload_hash(k.h); }); // I_C(lient)
         }
 
-        // after client's (some allows, github.com does not allow server to be first)
+        // after client's (some allows, github does not allow server to be first)
         auto server_kex = co_await receive_packet(s);
         stream skr{ server_kex };
         packet &skp = skr;
@@ -520,9 +618,10 @@ struct ssh2 {
             SSH_MSG_KEX_ECDH_INIT m; // this struct may be different for other kex
             visit(kex, [&](auto &k) {
                 auto pubk = k.public_key();
-                m.length = pubk.size();
-                m.bytes.resize(pubk.size());
-                memcpy(m.bytes.data(), pubk.data(), pubk.size());
+                m.bytes = (bytes_concept)pubk;
+                //m.length = pubk.size();
+                //m.bytes.resize(pubk.size());
+                //memcpy(m.bytes.data(), pubk.data(), pubk.size());
             });
             co_await send_message(s, m);
         }
@@ -544,18 +643,13 @@ struct ssh2 {
             add_string(m.public_key); // Q_S
 
             // shared secret
-            auto K_mpint = visit(kex, [&](auto &k) {
-                auto K = k.shared_secret(m.public_key);
-                return bytes_to_bigint(K).to_ssh_mpint_string();
-            });
-            auto H = visit(kex, [&](auto &k) {
-                k.h.update(K_mpint); // K
-                return k.h.digest();
-            });
+            auto [K,K_mpint] = visit(kex, [&](auto &k) { return k.shared_secret(m.public_key); });
+            add_string(K);
+            auto H = visit(kex, [&](auto &k) { return k.h.digest(); });
             auto session_id = H;
-            //print_buffer("kexhash", H);
 
             visit(server_key, [&](auto &sk) { sk.verify(m.host_key_raw(), session_id, m.signature_raw()); });
+            std::println("verify ok");
 
             auto h_base = visit(kex, [&](auto &k) {
                 k.h_base.update(K_mpint);
@@ -582,12 +676,9 @@ struct ssh2 {
             });
 
             {
-                send_buffers buffers{ message_id::SSH_MSG_SERVICE_REQUEST };
-                string_list sl;
-                sl += "ssh-userauth"sv;
-                buffers.emplace_back(sl);
-                co_await send2(s, buffers, h_base);
-
+                SSH_MSG_SERVICE_REQUEST m;
+                m.request = "ssh-userauth"sv;
+                co_await send_message(s, m, h_base);
                 co_await expect_packet(s, message_id::SSH_MSG_SERVICE_ACCEPT, h_base);
             }
 
@@ -595,43 +686,18 @@ struct ssh2 {
             using hash_type_sig = sha512;
             auto alg = "rsa-sha2-"s + std::to_string(hash_type_sig::digest_size_bits);
             auto service = "ssh-connection"sv;
-            auto method = "publickey"sv;
+
+            auto pubk_file = read_file(path{key_file} += ".pub");
+            auto [raw_pubk,_] = rsa::prepare_string(pubk_file);
 
             // no sig
             {
-                send_buffers buffers{ message_id::SSH_MSG_USERAUTH_REQUEST };
-                string_list sla[10];
-                int slp{};
-                {
-                    auto &sl = sla[slp++];
-                    sl += user;
-                    buffers.emplace_back(sl);
-                }
-                {
-                    auto &sl = sla[slp++];
-                    sl += service;
-                    buffers.emplace_back(sl);
-                }
-                {
-                    auto &sl = sla[slp++];
-                    sl += method;
-                    buffers.emplace_back(sl);
-                }
-                u8 has_signature{};
-                buffers.emplace_back(&has_signature, 1);
-                {
-                    auto &sl = sla[slp++];
-                    sl += alg;
-                    buffers.emplace_back(sl);
-                }
-                {
-                    auto s = read_file(path{key_file} += ".pub");
-                    auto [raw,_] = rsa::prepare_string(s);
-                    auto &sl = sla[slp++];
-                    sl += raw;
-                    buffers.emplace_back(sl);
-                }
-                co_await send2(s, buffers, h_base);
+                SSH_MSG_SERVICE_REQUEST_pubkey m;
+                m.username = user;
+                m.service_name = service;
+                m.algname = alg;
+                m.pubk = raw_pubk;
+                co_await send_message(s, m, h_base);
 
                 auto pkt = co_await receive_packet(s, h_base);
                 auto &p = *(packet *)pkt.data();
@@ -644,6 +710,7 @@ struct ssh2 {
                 }
             }
 
+            hash_type_sig hs;
             send_buffers_raw sig_buffers;
             message_id packet_type{ message_id::SSH_MSG_USERAUTH_REQUEST };
             string_list sess_id_list;
@@ -651,7 +718,14 @@ struct ssh2 {
             sig_buffers.emplace_back(sess_id_list);
             sig_buffers.emplace_back((u8 *)&packet_type, sizeof(packet_type));
 
-            {
+            /*{
+
+                SSH_MSG_SERVICE_REQUEST_pubkey_with_sig m;
+                m.username = user;
+                m.service_name = service;
+                m.algname = alg;
+                m.pubk = raw_pubk;
+
                 send_buffers buffers{ message_id::SSH_MSG_USERAUTH_REQUEST };
                 string_list sla[10];
                 int slp{};
@@ -683,15 +757,12 @@ struct ssh2 {
                     sig_buffers.emplace_back(sl);
                 }
                 {
-                    auto s = read_file(path{key_file} += ".pub");
-                    auto [raw,_] = rsa::prepare_string(s);
                     auto &sl = sla[slp++];
                     sl += raw;
                     buffers.emplace_back(sl);
                     sig_buffers.emplace_back(sl);
                 }
                 {
-                    hash_type_sig hs;
                     for (auto &&b : sig_buffers.buffers) {
                         hs.update(b);
                     }
@@ -720,16 +791,16 @@ struct ssh2 {
                         buffers.emplace_back(sl);
                     }
                 }
-                co_await send2(s, buffers, h_base);
+                //co_await send2(s, buffers, h_base);
 
                 auto pkt = co_await receive_packet(s, h_base);
                 auto &p = *(packet *)pkt.data();
                 if (p.payload()->packet_type != message_id::SSH_MSG_USERAUTH_SUCCESS) {
                     throw std::runtime_error{"auth error"};
                 }
-            }
+            }*/
 
-            int sender_channel{5};
+            /*int sender_channel{5};
             int recepient_channel{};
             int initial_window_size = 1 << 20;
             int maximum_packet_size = 30000;
@@ -747,25 +818,21 @@ struct ssh2 {
                 auto pkt = co_await expect_packet(s, message_id::SSH_MSG_CHANNEL_OPEN_CONFIRMATION, h_base);
 
 
-            }
+            }*/
         }
 
         int a = 5;
         a++;
     }
-    awaitable<void> send_message(auto &s, auto &&m) {
+    awaitable<void> send_message(auto &s, auto &&m, auto &&...args) {
         send_buffers buffers{ m };
-        co_await send(s, buffers);
+        co_await send(s, buffers, args...);
     }
     awaitable<void> send(auto &s, auto &buffers) {
         co_await buffers.send(s);
         ++sequence.client_to_server;
     }
-    awaitable<void> send(auto &s, auto &buffers, auto &&cs_len, auto &&cs) {
-        co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
-        ++sequence.client_to_server;
-    }
-    awaitable<void> send2(auto &s, auto &buffers, auto &h_base) {
+    awaitable<void> send(auto &s, auto &buffers, auto &h_base) {
         auto [cs_len, cs] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(h_base, k.encryption_key.client_to_server, sequence.client_to_server); }, kex, ea);
         co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
         ++sequence.client_to_server;
@@ -846,12 +913,16 @@ struct ssh2 {
             stream skr{pkt};
             packet &p = skr;
             message_id &type2 = skr;
-            std::string_view request = skr;
+            SSH_MSG_GLOBAL_REQUEST m;
+            skr.read_message(m);
             bool ok{true};
             if (0) {
-            } else if (request == "hostkeys"sv || request == "hostkeys-00@openssh.com"sv) {
+            } else if (m.request == "hostkeys"sv || m.request == "hostkeys-00@openssh.com"sv) {
             } else {
                 ok = false;
+            }
+            if (m.want_reply) {
+                throw std::runtime_error{"unimplemented"};
             }
             if (ok) {
                 co_return co_await expect_packet(s, type, h_base);
@@ -861,9 +932,8 @@ struct ssh2 {
             stream skr{pkt};
             packet &p = skr;
             message_id &type2 = skr;
-            bool x = skr;
-            std::string_view message = skr;
-            std::string_view lang = skr;
+            SSH_MSG_DEBUG m;
+            skr.read_message(m);
             co_return co_await expect_packet(s, type, h_base);
         }
         if (p.payload()->packet_type != type) {

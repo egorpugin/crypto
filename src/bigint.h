@@ -284,6 +284,35 @@ struct bigint {
         *(lentype*)s.data() = std::byteswap(count1);
         return s;
     }
+    auto to_ssh_mpint_string_no_size() {
+        if (*this == 0) {
+            return std::string{};
+        }
+        auto size = 1;
+        auto nail = 0;
+        auto numb = 8 * size - nail;
+        auto bitsize = mpz_sizeinbase(*this, 2);
+        auto count1 = (bitsize + numb - 1) / numb;
+
+        std::string s;
+        if (*this > 0) {
+            if (mpz_tstbit(*this, ceil_to_base(bitsize, 8) - 1)) {
+                ++count1;
+            }
+            s = to_string(count1);
+        } else {
+            bigint bi;
+            mpz_com(bi, *this);
+            if (mpz_tstbit(*this, ceil_to_base(bitsize, 8) - 1) == 0) {
+                ++count1;
+            }
+            s = bi.to_string(count1);
+            for (int i = 0; i < count1; ++i) {
+                s[i] = ~s[i];
+            }
+        }
+        return s;
+    }
 };
 
 inline auto operator""_bi(const char *p, size_t len) {
