@@ -370,7 +370,9 @@ struct ssh2 {
             auto s1 = ec1.shared_secret(peer_public_key.substr(0, mlkem_type::kem_cipher_text_len));
             auto s2 = ec2.shared_secret(peer_public_key.substr(mlkem_type::kem_cipher_text_len));
             auto K = hash_type::digest(s1, s2);
-            auto K_mpint = bytes_to_bigint(K).to_ssh_mpint_string();
+            std::string K_mpint(sizeof(length_type), 0);
+            *(length_type*)K_mpint.data() = K.size();
+            K_mpint.append_range(K);
             return std::tuple{K, K_mpint};
         }
 
