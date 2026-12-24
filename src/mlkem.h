@@ -1086,9 +1086,11 @@ struct mlkem_base {
     static inline constexpr auto privkey_size = kem_privkey_size;
     static inline constexpr auto pubkey_size = kem_pubkey_size;
 
+    //
     using private_key_type = array<privkey_size>;
     using public_key_type = array<pubkey_size>;
 
+    //
     private_key_type private_key_;
     public_key_type public_key_;
 
@@ -1107,6 +1109,19 @@ struct mlkem_base {
         return ss;
     }
 
+    // Given seed `m` and a ML-KEM public key, this routine computes a ML-KEM cipher text and a fixed size shared secret.
+    // If, input ML-KEM public key is malformed, encapsulation will fail, returning false.
+    [[nodiscard("If public key is malformed, encapsulation fails")]]
+    constexpr bool encapsulate(std::span<const u8, 32> m, std::span<u8, pke_cipher_text_len> cipher, std::span<u8, shared_secret_byte_len> shared_secret) {
+        return ml_kem_encapsulate(m, std::span{public_key_}, cipher, shared_secret);
+    }
+
+    // Given a ML-KEM secret key and a cipher text, this routine computes a fixed size shared secret.
+    constexpr void decapsulate(std::span<const u8, kem_cipher_text_len> cipher, std::span<u8, shared_secret_byte_len> shared_secret) {
+        ml_kem_decapsulate(std::span{private_key_}, cipher, shared_secret);
+    }
+
+public: // for tests
     // ML-KEM key generation algorithm, generating byte serialized public key and secret key, given 32 -bytes seed `d` and `z`.
     // See algorithm 16 defined in ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
     constexpr void ml_kem_keygen(auto &&d, auto &&z) {
@@ -1131,6 +1146,7 @@ struct mlkem_base {
         auto r = hasher.digest();
         memcpy(kpke_pkey_digest_in_seckey.data(), r.data(), r.size());
     }
+private:
     static void k_pke_keygen(auto &&d, auto &&pubkey, auto &&seckey) {
         array<64> g_out{};
         memcpy(g_out.data(), d.data(), d.size());
@@ -1172,13 +1188,6 @@ struct mlkem_base {
         ml_kem_utils::poly_vec_encode<k, 12>(t_prime, encoded_t_prime_in_pubkey);
         std::copy(rho.begin(), rho.end(), rho_in_pubkey.begin());
         ml_kem_utils::poly_vec_encode<k, 12>(s, seckey);
-    }
-
-    // Given seed `m` and a ML-KEM public key, this routine computes a ML-KEM cipher text and a fixed size shared secret.
-    // If, input ML-KEM public key is malformed, encapsulation will fail, returning false.
-    [[nodiscard("If public key is malformed, encapsulation fails")]]
-    constexpr bool encapsulate(std::span<const u8, 32> m, std::span<u8, pke_cipher_text_len> cipher, std::span<u8, shared_secret_byte_len> shared_secret) {
-        return ml_kem_encapsulate(m, std::span{public_key_}, cipher, shared_secret);
     }
 
     // Given ML-KEM public key and 32 -bytes seed ( used for deriving 32 -bytes message & 32 -bytes random coin ), this routine computes
@@ -1308,11 +1317,6 @@ struct mlkem_base {
         return true;
     }
 
-    // Given a ML-KEM secret key and a cipher text, this routine computes a fixed size shared secret.
-    constexpr void decapsulate(std::span<const u8, kem_cipher_text_len> cipher, std::span<u8, shared_secret_byte_len> shared_secret) {
-        ml_kem_decapsulate(std::span{private_key_}, cipher, shared_secret);
-    }
-
     // Given ML-KEM secret key and cipher text, this routine recovers 32 -bytes plain text which was encrypted by sender,
     // using ML-KEM public key, associated with this secret key.
     //
@@ -1419,5 +1423,8 @@ template <>
 struct mlkem<768> : mlkem_base<3, 2, 10, 4> {};
 template <>
 struct mlkem<1024> : mlkem_base<4, 2, 11, 5> {};
+
+using mlkem768 = mlkem<768>;
+using mlkem1024 = mlkem<1024>;
 
 } // namespace crypto
