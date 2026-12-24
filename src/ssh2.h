@@ -7,6 +7,7 @@
 #include "ec25519.h"
 #include "ed25519.h"
 #include "chacha20_poly1305.h"
+#include "mlkem.h"
 #include "io.h"
 
 namespace crypto {
@@ -298,12 +299,8 @@ struct ssh2 {
     encryption_algorithm_type ea;
 
     //
-    struct curve25519_sha256 {
-        static inline constexpr auto name = "curve25519-sha256"sv;
-        using hash_type = sha256;
-        using curve_type = curve25519;
-
-        curve_type ec;
+    template <typename HashType> struct kex_common {
+        using hash_type = HashType;
 
         hash_type h;
         hash_type h_base;
@@ -311,6 +308,11 @@ struct ssh2 {
         pair<hash_type::digest_type> initial_iv;
         pair<hash_type::digest_type> encryption_key;
         pair<hash_type::digest_type> integrity_key;
+    };
+    struct curve25519_sha256 : kex_common<sha256> {
+        using curve_type = curve25519;
+
+        curve_type ec;
 
         curve25519_sha256() {
             ec.private_key();
@@ -318,18 +320,44 @@ struct ssh2 {
         auto public_key() {
             return ec.public_key();
         }
-        auto public_key(auto &buffers) {
-            auto pubk = ec.public_key();
-            length_type pubk_length = pubk.size();
-
-            buffers.emplace_back(&pubk_length, sizeof(pubk_length));
-            buffers.emplace_back(pubk);
+        auto shared_secret(auto &peer_public_key) {
+            return ec.shared_secret(peer_public_key);
         }
-        auto shared_secret(auto &peer_pubk) {
-            return ec.shared_secret(peer_pubk);
-        }
+        static constexpr std::string_view name() {return "curve25519-sha256"sv;}
     };
-    using key_exchange_algorithm_type = variant<curve25519_sha256>;
+    template <auto Name, typename MlKemType, typename CurveType, typename HashType> struct mlkem_curve_sha : kex_common<HashType> {
+        using mlkem_type = MlKemType;
+        using curve_type = CurveType;
+
+        mlkem_type ec1;
+        curve_type ec2;
+
+        mlkem_curve_sha() {
+            ec1.private_key();
+            ec2.private_key();
+        }
+        auto public_key() {
+            auto pubk1 = ec1.public_key();
+            auto pubk2 = ec2.public_key();
+            std::string s;
+            s.append_range(pubk1);
+            s.append_range((bytes_concept)pubk2);
+            return s;
+        }
+        auto shared_secret(auto &peer_public_key) {
+            auto s1 = ec1.shared_secret(peer_public_key.substr(0, mlkem_type::kem_cipher_text_len));
+            auto s2 = ec2.shared_secret(peer_public_key.substr(mlkem_type::kem_cipher_text_len));
+            return hash_type::digest(s1, s2);
+        }
+        static constexpr std::string_view name() {return Name;}
+    };
+    // sometimes mlkem fails
+    using mlkem768_25519_sha256 = mlkem_curve_sha<"mlkem768x25519-sha256"_s, mlkem<768>, curve25519, sha256>;
+    using mlkem768_nistp256_sha256 = mlkem_curve_sha<"mlkem768nistp256-sha256"_s, mlkem<768>, ec::secp256r1, sha256>;
+    // always fails (mlkem? secp384r1?)
+    using mlkem1024_nistp384_sha384 = mlkem_curve_sha<"mlkem1024nistp384-sha384"_s, mlkem<1024>, ec::secp384r1, sha2<384>>;
+
+    using key_exchange_algorithm_type = variant<mlkem1024_nistp384_sha384>;
 
     key_exchange_algorithm_type kex;
 
@@ -412,14 +440,14 @@ struct ssh2 {
     using message_type = variant<SSH_MSG_DEBUG>;
 
     //
-    void connect(std::string_view addr, const path &sig_file) {
+    void connect(std::string_view addr, const path &key_file) {
         auto p = addr.rfind('@');
         user = addr.substr(0, p);
         address = addr.substr(p+1);
 
         auto &ctx = crypto::default_io_context();
         std::exception_ptr eptr;
-        ctx.co_spawn(run(ctx, sig_file), [&](auto &&e) {
+        ctx.co_spawn(run(ctx, key_file), [&](auto &&e) {
             eptr = e;
             if (eptr) {
                 //std::rethrow_exception(eptr);
@@ -431,7 +459,7 @@ struct ssh2 {
         }
     }
 
-    awaitable<> run(auto &ctx, const path &sig_file) {
+    awaitable<> run(auto &ctx, const path &key_file) {
         auto &dns = get_default_dns();
         ip = (co_await dns.query_async<dns_packet::a>(ctx, address)).at(0);
 
@@ -454,10 +482,8 @@ struct ssh2 {
 
         {
             SSH_MSG_KEXINIT m;
-            visit(kex, [&](auto &k) { m.kex_algorithms += k.name; });
-            visit(server_key, [&](auto &sk) {
-                m.server_host_key_algorithms += sk.name;
-                });
+            visit(kex, [&](auto &k) { m.kex_algorithms += k.name(); });
+            visit(server_key, [&](auto &sk) { m.server_host_key_algorithms += sk.name; });
             visit(ea, [&](auto &ea) { m.encryption_algorithms += ea.name; });
             m.compression_algorithms += "none"sv;
 
@@ -476,7 +502,7 @@ struct ssh2 {
             skr.read_message(m);
 
             visit(kex, [&](auto &k) {
-                if (!m.kex_algorithms.contains(k.name)) {
+                if (!m.kex_algorithms.contains(k.name())) {
                     throw std::runtime_error{"server does not have our kex"};
                 }
             });
@@ -599,7 +625,7 @@ struct ssh2 {
                     buffers.emplace_back(sl);
                 }
                 {
-                    auto s = read_file(path{sig_file} += ".pub");
+                    auto s = read_file(path{key_file} += ".pub");
                     auto [raw,_] = rsa::prepare_string(s);
                     auto &sl = sla[slp++];
                     sl += raw;
@@ -657,7 +683,7 @@ struct ssh2 {
                     sig_buffers.emplace_back(sl);
                 }
                 {
-                    auto s = read_file(path{sig_file} += ".pub");
+                    auto s = read_file(path{key_file} += ".pub");
                     auto [raw,_] = rsa::prepare_string(s);
                     auto &sl = sla[slp++];
                     sl += raw;
@@ -671,7 +697,7 @@ struct ssh2 {
                     }
                     auto d = hs.digest();
 
-                    auto s = read_file(sig_file);
+                    auto s = read_file(key_file);
                     auto rsa = rsa::private_key::load_from_string_container(s);
                     auto sig = rsa.sign_pkcs1_digest<hash_type_sig::digest_size_bits>(d);
 
