@@ -35,7 +35,7 @@ jobs:
     #- name: build
       #run: ./sw build -compiler gcc
     - name: build
-      run: ./sw -Dci-build=true build --target test-0.0.1
+      run: ./sw -compiler gcc -Dci-build=true build --target test-0.0.1
     - name: test
       run: ./sw -compiler gcc -Dci-build=true run test-0.0.1
       #run: ./sw -compiler gcc run test-0.0.1
