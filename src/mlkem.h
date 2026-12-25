@@ -1374,7 +1374,7 @@ private:
         // line 9-12 of algorithm 17, in constant-time
         using kdf_t = std::span<const u8, shared_secret.size()>;
         const uint32_t cond = ml_kem_utils::ct_memcmp(cipher, std::span<const u8, ctlen>(c_prime));
-        ml_kem_utils::ct_cond_memcpy(cond, shared_secret, kdf_t(g_out_span0), kdf_t(z));
+        ml_kem_utils::ct_cond_memcpy(cond, shared_secret, kdf_t(g_out_span0), kdf_t(j_out));
     }
 
     // Given K-PKE secret key and cipher text, this routine recovers 32 -bytes plain text which
