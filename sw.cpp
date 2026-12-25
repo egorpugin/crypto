@@ -1,5 +1,5 @@
 void build(Solution &s) {
-    auto cppstd = cpplatest;
+    auto cppstd = cpp26;
 
     auto &crypto = s.addTarget<StaticLibrary>("crypto");
     {
