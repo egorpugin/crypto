@@ -34,6 +34,8 @@ jobs:
     - uses: egorpugin/sw-action@master
     #- name: build
       #run: ./sw build -compiler gcc
+    - name: gccver
+      run: g++ --version
     - name: build
       run: ./sw -compiler gcc -Dci-build=true build --target test-0.0.1
     - name: test
