@@ -339,39 +339,6 @@ constexpr void polymul(std::span<const ml_kem_field::zq_t, N> f, std::span<const
 
 } // namespace ml_kem_ntt
 
-// Holds compile-time executable functions, ensuring that functions are invoked with proper arguments.
-namespace ml_kem_params {
-
-// Compile-time check to ensure that number of bits ( read `d` ) to consider during
-// polynomial coefficient compression/ decompression is within tolerable bounds.
-//
-// See "Compression and Decompression" section on page 21 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
-consteval bool check_d(const size_t d) {
-    return d < ml_kem_field::Q_BIT_WIDTH;
-}
-
-// Compile-time check to ensure that functions requiring `η` as parameter are invoked with proper argument.
-consteval bool check_eta(const size_t eta) {
-    return (eta == 2) || (eta == 3);
-}
-
-// Compile-time check to ensure that functions requiring `k` as parameter are invoked with proper argument.
-consteval bool check_k(const size_t k) {
-    return (k == 2) || (k == 3) || (k == 4);
-}
-
-// Compile-time check to ensure that polynomial to byte array encoding ( and decoding ) routines are invoked with proper params.
-consteval bool check_l(const size_t l) {
-    return (l == 1) || (l == 4) || (l == 5) || (l == 10) || (l == 11) || (l == 12);
-}
-
-// Compile-time check to ensure that operand matrices are having compatible dimension for matrix multiplication.
-consteval bool check_matrix_dim(const size_t a_cols, const size_t b_rows) {
-    return !static_cast<bool>(a_cols ^ b_rows);
-}
-
-} // namespace ml_kem_params
-
 namespace ml_kem_utils {
 
 // Uniform sampling in R_q | q = 3329.
@@ -412,9 +379,7 @@ constexpr void sample_ntt(auto &hasher, std::span<ml_kem_field::zq_t, ml_kem_ntt
 //
 // See step (3-7) of algorithm 13 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t k, bool transpose>
-constexpr void generate_matrix(std::span<ml_kem_field::zq_t, k * k * ml_kem_ntt::N> mat, std::span<const u8, 32> rho)
-    requires(ml_kem_params::check_k(k))
-{
+constexpr void generate_matrix(std::span<ml_kem_field::zq_t, k * k * ml_kem_ntt::N> mat, std::span<const u8, 32> rho) {
     array<rho.size() + 2> xof_in{};
     std::copy(rho.begin(), rho.end(), xof_in.begin());
 
@@ -445,9 +410,7 @@ constexpr void generate_matrix(std::span<ml_kem_field::zq_t, k * k * ml_kem_ntt:
 //
 // See algorithm 8 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t eta>
-constexpr void sample_poly_cbd(std::span<const u8, 64 * eta> prf, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
-    requires(ml_kem_params::check_eta(eta))
-{
+constexpr void sample_poly_cbd(std::span<const u8, 64 * eta> prf, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly) {
     if constexpr (eta == 2) {
         static_assert(eta == 2, "η must be 2 !");
 
@@ -495,9 +458,7 @@ constexpr void sample_poly_cbd(std::span<const u8, 64 * eta> prf, std::span<ml_k
 
 // Sample a polynomial vector from Bη, following step (8-11) of algorithm 13 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t k, size_t eta>
-constexpr void generate_vector(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec, std::span<const u8, 32> sigma, const u8 nonce)
-    requires((k == 1) || ml_kem_params::check_k(k))
-{
+constexpr void generate_vector(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec, std::span<const u8, 32> sigma, const u8 nonce) {
     array<64 * eta> prf_out{};
     array<sigma.size() + 1> prf_in{};
     std::copy(sigma.begin(), sigma.end(), prf_in.begin());
@@ -522,9 +483,7 @@ constexpr void generate_vector(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> 
 //
 // See algorithm 5 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t l>
-constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, std::span<u8, 32 * l> arr)
-    requires(ml_kem_params::check_l(l))
-{
+constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, std::span<u8, 32 * l> arr) {
     std::fill(arr.begin(), arr.end(), 0);
 
     if constexpr (l == 1) {
@@ -655,9 +614,7 @@ constexpr void encode(std::span<const ml_kem_field::zq_t, ml_kem_ntt::N> poly, s
 //
 // See algorithm 6 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t l>
-constexpr void decode(std::span<const u8, 32 * l> arr, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
-    requires(ml_kem_params::check_l(l))
-{
+constexpr void decode(std::span<const u8, 32 * l> arr, std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly) {
     if constexpr (l == 1) {
         constexpr size_t itr_cnt = ml_kem_ntt::N >> 3;
         constexpr u8 one = 0b1;
@@ -795,9 +752,7 @@ constexpr void decode(std::span<const u8, 32 * l> arr, std::span<ml_kem_field::z
 // See formula 4.7 on page 21 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 // Following implementation collects inspiration from https://github.com/FiloSottile/mlkem768/blob/cffbfb96/mlkem768.go#L395-L425.
 template <size_t d>
-constexpr ml_kem_field::zq_t compress(const ml_kem_field::zq_t x)
-    requires(ml_kem_params::check_d(d))
-{
+constexpr ml_kem_field::zq_t compress(const ml_kem_field::zq_t x) {
     constexpr uint16_t mask = (1u << d) - 1;
 
     const auto dividend = x.raw() << d;
@@ -814,9 +769,7 @@ constexpr ml_kem_field::zq_t compress(const ml_kem_field::zq_t x)
 //
 // See formula 4.8 on page 21 of ML-KEM specification https://doi.org/10.6028/NIST.FIPS.203.
 template <size_t d>
-constexpr ml_kem_field::zq_t decompress(const ml_kem_field::zq_t x)
-    requires(ml_kem_params::check_d(d))
-{
+constexpr ml_kem_field::zq_t decompress(const ml_kem_field::zq_t x) {
     constexpr uint32_t t0 = 1u << d;
     constexpr uint32_t t1 = t0 >> 1;
 
@@ -829,9 +782,7 @@ constexpr ml_kem_field::zq_t decompress(const ml_kem_field::zq_t x)
 
 // Utility function to compress each of 256 coefficients of a degree-255 polynomial while mutating the input.
 template <size_t d>
-constexpr void poly_compress(std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
-    requires(ml_kem_params::check_d(d))
-{
+constexpr void poly_compress(std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly) {
     for (size_t i = 0; i < poly.size(); i++) {
         poly[i] = compress<d>(poly[i]);
     }
@@ -839,9 +790,7 @@ constexpr void poly_compress(std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
 
 // Utility function to decompress each of 256 coefficients of a degree-255 polynomial while mutating the input.
 template <size_t d>
-constexpr void poly_decompress(std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly)
-    requires(ml_kem_params::check_d(d))
-{
+constexpr void poly_decompress(std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly) {
     for (size_t i = 0; i < poly.size(); i++) {
         poly[i] = decompress<d>(poly[i]);
     }
@@ -852,9 +801,7 @@ constexpr void poly_decompress(std::span<ml_kem_field::zq_t, ml_kem_ntt::N> poly
 template <size_t a_rows, size_t a_cols, size_t b_rows, size_t b_cols>
 constexpr void matrix_multiply(std::span<const ml_kem_field::zq_t, a_rows * a_cols * ml_kem_ntt::N> a,
                                std::span<const ml_kem_field::zq_t, b_rows * b_cols * ml_kem_ntt::N> b,
-                               std::span<ml_kem_field::zq_t, a_rows * b_cols * ml_kem_ntt::N> c)
-    requires(ml_kem_params::check_matrix_dim(a_cols, b_rows))
-{
+                               std::span<ml_kem_field::zq_t, a_rows * b_cols * ml_kem_ntt::N> c) {
     using poly_t = std::span<const ml_kem_field::zq_t, ml_kem_ntt::N>;
 
     std::array<ml_kem_field::zq_t, ml_kem_ntt::N> tmp{};
@@ -881,9 +828,7 @@ constexpr void matrix_multiply(std::span<const ml_kem_field::zq_t, a_rows * a_co
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials ( where polynomial coefficients are in non-NTT form ),
 // this routine applies in-place polynomial NTT over `k` polynomials.
 template <size_t k>
-constexpr void poly_vec_ntt(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec)
-    requires((k == 1) || ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_ntt(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec) {
     using poly_t = std::span<ml_kem_field::zq_t, ml_kem_ntt::N>;
 
     for (size_t i = 0; i < k; i++) {
@@ -895,9 +840,7 @@ constexpr void poly_vec_ntt(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials ( where polynomial coefficients are in NTT form i.e.
 // they are placed in bit-reversed order ), this routine applies in-place polynomial iNTT over those `k` polynomials.
 template <size_t k>
-constexpr void poly_vec_intt(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec)
-    requires((k == 1) || ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_intt(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec) {
     using poly_t = std::span<ml_kem_field::zq_t, ml_kem_ntt::N>;
 
     for (size_t i = 0; i < k; i++) {
@@ -908,9 +851,7 @@ constexpr void poly_vec_intt(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> ve
 
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials, this routine adds it to another polynomial vector of same dimension.
 template <size_t k>
-constexpr void poly_vec_add_to(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst)
-    requires((k == 1) || ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_add_to(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst) {
     constexpr size_t cnt = k * ml_kem_ntt::N;
 
     for (size_t i = 0; i < cnt; i++) {
@@ -920,9 +861,7 @@ constexpr void poly_vec_add_to(std::span<const ml_kem_field::zq_t, k * ml_kem_nt
 
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials, this routine subtracts it to another polynomial vector of same dimension.
 template <size_t k>
-constexpr void poly_vec_sub_from(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst)
-    requires((k == 1) || ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_sub_from(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst) {
     constexpr size_t cnt = k * ml_kem_ntt::N;
 
     for (size_t i = 0; i < cnt; i++) {
@@ -933,9 +872,7 @@ constexpr void poly_vec_sub_from(std::span<const ml_kem_field::zq_t, k * ml_kem_
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials, this routine encodes each of those polynomials into 32 x l -bytes,
 // writing to a (k x 32 x l) -bytes destination array.
 template <size_t k, size_t l>
-constexpr void poly_vec_encode(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<u8, k * 32 * l> dst)
-    requires(ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_encode(std::span<const ml_kem_field::zq_t, k * ml_kem_ntt::N> src, std::span<u8, k * 32 * l> dst) {
     using poly_t = std::span<const ml_kem_field::zq_t, src.size() / k>;
     using serialized_t = std::span<u8, dst.size() / k>;
 
@@ -950,9 +887,7 @@ constexpr void poly_vec_encode(std::span<const ml_kem_field::zq_t, k * ml_kem_nt
 // Given a byte array of length (k x 32 x l) -bytes, this routine decodes them into k degree-255 polynomials, writing them to a
 // column vector of dimension `k x 1`.
 template <size_t k, size_t l>
-constexpr void poly_vec_decode(std::span<const u8, k * 32 * l> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst)
-    requires(ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_decode(std::span<const u8, k * 32 * l> src, std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> dst) {
     using serialized_t = std::span<const u8, src.size() / k>;
     using poly_t = std::span<ml_kem_field::zq_t, dst.size() / k>;
 
@@ -966,9 +901,7 @@ constexpr void poly_vec_decode(std::span<const u8, k * 32 * l> src, std::span<ml
 
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials, each of k * 256 coefficients are compressed, while mutating input.
 template <size_t k, size_t d>
-constexpr void poly_vec_compress(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec)
-    requires(ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_compress(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec) {
     using poly_t = std::span<ml_kem_field::zq_t, vec.size() / k>;
 
     for (size_t i = 0; i < k; i++) {
@@ -979,9 +912,7 @@ constexpr void poly_vec_compress(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N
 
 // Given a vector ( of dimension `k x 1` ) of degree-255 polynomials, each of k * 256 coefficients are decompressed, while mutating input.
 template <size_t k, size_t d>
-constexpr void poly_vec_decompress(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec)
-    requires(ml_kem_params::check_k(k))
-{
+constexpr void poly_vec_decompress(std::span<ml_kem_field::zq_t, k * ml_kem_ntt::N> vec) {
     using poly_t = std::span<ml_kem_field::zq_t, vec.size() / k>;
 
     for (size_t i = 0; i < k; i++) {
@@ -1069,7 +1000,7 @@ constexpr void ct_cond_memcpy(const uint32_t cond, std::span<u8, n> sink, std::s
 template <auto k, auto eta1, auto du, auto dv>
 struct mlkem_base {
     static inline constexpr auto n = 256;  // degree
-    static inline constexpr auto q = 3329; // prime
+    static inline constexpr auto q = ml_kem_field::Q; // prime
     static inline constexpr auto eta2 = 2;
 
     static inline constexpr auto pke_privkey_size = k * 12 * 32;
