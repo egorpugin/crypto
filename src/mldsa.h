@@ -209,7 +209,7 @@ namespace ml_dsa_reduction {
 //
 // See algorithm 35 of ML-DSA specification https://doi.org/10.6028/NIST.FIPS.204.
 // This implementation collects some ideas from https://github.com/pq-crystals/dilithium/blob/3e9b9f1/ref/rounding.c#L5-L23.
-template<size_t d>
+template <size_t d>
 static inline constexpr std::pair<ml_dsa_field::zq_t, ml_dsa_field::zq_t>
 power2round(const ml_dsa_field::zq_t r) {
     constexpr uint32_t max = 1u << (d - 1);
@@ -231,7 +231,7 @@ power2round(const ml_dsa_field::zq_t r) {
 // If r1 = (q - 1)/ alpha then r1 = 0; r0 = r0 - 1
 //
 // See algorithm 36 of ML-DSA specification https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr std::pair<ml_dsa_field::zq_t, ml_dsa_field::zq_t>
 decompose(const ml_dsa_field::zq_t r) {
     constexpr uint32_t t0 = alpha >> 1;
@@ -255,7 +255,7 @@ decompose(const ml_dsa_field::zq_t r) {
 
 // Given an element ∈ Z_q, this routine extracts out high order bits of r.
 // See algorithm 37 of ML-DSA specification https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr ml_dsa_field::zq_t
 highbits(const ml_dsa_field::zq_t r) {
     const auto s = decompose<alpha>(r);
@@ -264,7 +264,7 @@ highbits(const ml_dsa_field::zq_t r) {
 
 // Given an element ∈ Z_q, this routine extracts out low order bits of r.
 // See algorithm 38 of ML-DSA specification https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr ml_dsa_field::zq_t
 lowbits(const ml_dsa_field::zq_t r) {
     const auto s = decompose<alpha>(r);
@@ -276,7 +276,7 @@ lowbits(const ml_dsa_field::zq_t r) {
 //
 // This hint is essentially the “carry” caused by `z` in the addition. Note, `z` is small.
 // See algorithm 39 of ML-DSA specification https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr ml_dsa_field::zq_t
 make_hint(const ml_dsa_field::zq_t z, const ml_dsa_field::zq_t r) {
     const ml_dsa_field::zq_t r1 = highbits<alpha>(r);
@@ -287,7 +287,7 @@ make_hint(const ml_dsa_field::zq_t z, const ml_dsa_field::zq_t r) {
 
 // 1 -bit hint ( read `h` ) is used to recover higher order bits of `r + z`.
 // See algorithm 40 of ML-DSA algorithm https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr ml_dsa_field::zq_t
 use_hint(const ml_dsa_field::zq_t h, const ml_dsa_field::zq_t r) {
     constexpr uint32_t m = (ml_dsa_field::Q - 1) / alpha;
@@ -314,61 +314,6 @@ use_hint(const ml_dsa_field::zq_t h, const ml_dsa_field::zq_t r) {
 
 }
 
-// Compile-time executable functions, ensuring that ML-DSA routines are always invoked with proper arguments.
-namespace ml_dsa_params {
-
-// Compile-time check to ensure that *s*ignificant *b*it *w*idth (sbw) of Z_q element doesn't cross maximum bit width of
-// field prime q ( = 2^23 - 2^13 + 1 ).
-consteval bool
-check_sbw(const size_t sbw) {
-    return sbw <= ml_dsa_field::Q_BIT_WIDTH;
-}
-
-// Compile-time check to ensure that eta ∈ {2, 4}, so that sampled secret key range stays short i.e. [-eta, eta].
-consteval bool
-check_eta(const uint32_t eta) {
-    return (eta == 2u) || (eta == 4u);
-}
-
-// Compile-time check to ensure that starting nonce belongs to allowed set of values when uniform sampling polynomial
-// coefficients in [-eta, eta].
-consteval bool
-check_nonce(const size_t nonce) {
-    return (nonce == 0) || (nonce == 4) || (nonce == 5) || (nonce == 7);
-}
-
-// Compile-time check to ensure that gamma1 has recommended value.
-consteval bool
-check_gamma1(const uint32_t gamma1) {
-    return (gamma1 == (1u << 17)) || (gamma1 == (1u << 19));
-}
-
-// Compile-time check to ensure that gamma2 has recommended value.
-consteval bool
-check_gamma2(const uint32_t gamma2) {
-    return (gamma2 == ((ml_dsa_field::Q - 1) / 88)) || (gamma2 == ((ml_dsa_field::Q - 1) / 32));
-}
-
-// Compile-time check to ensure that tau is set to parameter recommended in ML-DSA specification.
-consteval bool
-check_tau(const uint32_t tau) {
-    return (tau == 39) || (tau == 49) || (tau == 60);
-}
-
-// Compile-time check to ensure that number of bits to be dropped from a polynomial coefficient is supplied correctly.
-consteval bool
-check_d(const size_t d) {
-    return d == 13;
-}
-
-// Compile-time check to ensure that operand matrices are having compatible dimension for matrix multiplication.
-consteval bool
-check_matrix_dim(const size_t a_cols, const size_t b_rows) {
-    return !static_cast<bool>(a_cols ^ b_rows);
-}
-
-}
-
 // Number Theoretic Transform for degree-255 polynomial
 namespace ml_dsa_ntt {
 
@@ -386,7 +331,7 @@ static constexpr auto INV_N = ml_dsa_field::zq_t(N).inv();
 // bits ) side & reverses their bit order, returning bit reversed `mbw` -bit wide number.
 //
 // See https://github.com/itzmeanjan/kyber/blob/3cd41a5/include/ntt.hpp#L74-L93 for source of inspiration.
-template<size_t mbw>
+template <size_t mbw>
 static inline constexpr size_t
 bit_rev(const size_t v)
     requires(mbw == LOG2N) {
@@ -507,10 +452,9 @@ namespace ml_dsa_bit_packing {
 // routine serializes the polynomial to a byte array of length 32 * sbw -bytes.
 //
 // See algorithm 16 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<size_t sbw>
+template <size_t sbw>
 static inline constexpr void
-encode(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly, std::span<uint8_t, (ml_dsa_ntt::N *sbw) / std::numeric_limits<uint8_t>::digits> arr)
-    requires(ml_dsa_params::check_sbw(sbw)) {
+encode(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly, std::span<uint8_t, (ml_dsa_ntt::N *sbw) / std::numeric_limits<uint8_t>::digits> arr) {
     std::fill(arr.begin(), arr.end(), 0);
 
     if constexpr (sbw == 3) {
@@ -651,10 +595,9 @@ encode(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly, std::span<uint8_
 //
 // This function reverses what `encode` does.
 // See algorithm 18 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<size_t sbw>
+template <size_t sbw>
 static inline constexpr void
-decode(std::span<const uint8_t, ml_dsa_ntt::N *sbw / 8> arr, std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly)
-    requires(ml_dsa_params::check_sbw(sbw)) {
+decode(std::span<const uint8_t, ml_dsa_ntt::N *sbw / 8> arr, std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly) {
     std::fill(poly.begin(), poly.end(), ml_dsa_field::zq_t::zero());
 
     if constexpr (sbw == 3) {
@@ -783,7 +726,7 @@ decode(std::span<const uint8_t, ml_dsa_ntt::N *sbw / 8> arr, std::span<ml_dsa_fi
 // Given a vector of hint bits ( of dimension k x 1 ), this routine encodes hint bits into (omega + k) -bytes.
 //
 // See algorithm 20 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<size_t k, size_t omega>
+template <size_t k, size_t omega>
 static inline constexpr void
 encode_hint_bits(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> h, std::span<uint8_t, omega + k> arr) {
     std::fill(arr.begin(), arr.end(), 0);
@@ -813,7 +756,7 @@ encode_hint_bits(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> h, std::s
 // For example, say return value is true, it denotes that decoding has failed.
 //
 // See algorithm 21 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<size_t k, size_t omega>
+template <size_t k, size_t omega>
 static inline constexpr bool
 decode_hint_bits(std::span<const uint8_t, omega + k> arr, std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> h) {
     std::fill(h.begin(), h.end(), ml_dsa_field::zq_t::zero());
@@ -857,12 +800,11 @@ decode_hint_bits(std::span<const uint8_t, omega + k> arr, std::span<ml_dsa_field
 namespace ml_dsa_poly {
 
 // Given a degree-255 polynomial, this routine extracts out high and low order bits from each coefficient.
-template<size_t d>
+template <size_t d>
 static inline constexpr void
 power2round(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly,
     std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly_hi,
-    std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly_lo)
-    requires(ml_dsa_params::check_d(d)) {
+    std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly_lo) {
     for (size_t i = 0; i < poly.size(); i++) {
         const auto ext = ml_dsa_reduction::power2round<d>(poly[i]);
 
@@ -885,7 +827,7 @@ mul(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> polya, std::span<const ml
 
 // Given a degree-255 polynomial, which has all of its coefficients in [-x, x], this routine subtracts each coefficient
 // from x, so that they stay in [0, 2x].
-template<uint32_t x>
+template <uint32_t x>
 static inline constexpr void
 sub_from_x(std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly) {
     constexpr ml_dsa_field::zq_t x_cap(x);
@@ -899,7 +841,7 @@ sub_from_x(std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly) {
 }
 
 // Given a degree-255 polynomial, this routine extracts out high order bits.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr void
 highbits(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> src, std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> dst) {
     for (size_t i = 0; i < src.size(); i++) {
@@ -908,7 +850,7 @@ highbits(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> src, std::span<ml_ds
 }
 
 // Given a degree-255 polynomial, this routine extracts out low order bits.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr void
 lowbits(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> src, std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> dst) {
     for (size_t i = 0; i < src.size(); i++) {
@@ -943,7 +885,7 @@ infinity_norm(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly) {
 }
 
 // Given two degree-255 polynomials, this routine computes hint bit for each coefficient.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr void
 make_hint(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> polya,
     std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> polyb,
@@ -956,7 +898,7 @@ make_hint(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> polya,
 // Given a hint bit polynomial (of degree-255) and another degree-255 polynomial r with arbitrary coefficients ∈
 // Z_q, this routine recovers high order bits of r + z s.t. hint bit was computed using `make_hint` routine and z is
 // another degree-255 polynomial with small coefficients.
-template<uint32_t alpha>
+template <uint32_t alpha>
 static inline constexpr void
 use_hint(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> polyh,
     std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> polyr,
@@ -975,7 +917,7 @@ count_1s(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly) {
 }
 
 // Given a degree-255 polynomial, this routine shifts each coefficient leftwards, by d bits.
-template<size_t d>
+template <size_t d>
 static inline constexpr void
 shl(std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly) {
     for (size_t i = 0; i < poly.size(); i++) {
@@ -992,7 +934,7 @@ using const_poly_t = std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N>;
 using poly_t = std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N>;
 
 // Applies NTT on a vector ( of dimension k x 1 ) of degree-255 polynomials.
-template<size_t k>
+template <size_t k>
 static inline constexpr void
 ntt(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     for (size_t i = 0; i < k; i++) {
@@ -1002,7 +944,7 @@ ntt(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
 }
 
 // Applies iNTT on a vector ( of dimension k x 1 ) of degree-255 polynomials.
-template<size_t k>
+template <size_t k>
 static inline constexpr void
 intt(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     for (size_t i = 0; i < k; i++) {
@@ -1012,12 +954,11 @@ intt(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
 }
 
 // Compresses vector ( of dimension k x 1 ) of degree-255 polynomials by extracting out high and low order bits.
-template<size_t k, size_t d>
+template <size_t k, size_t d>
 static inline constexpr void
 power2round(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> poly,
     std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> poly_hi,
-    std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> poly_lo)
-    requires(ml_dsa_params::check_d(d)) {
+    std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> poly_lo) {
     for (size_t i = 0; i < k; i++) {
         const size_t off = i * ml_dsa_ntt::N;
         ml_dsa_poly::power2round<d>(const_poly_t(poly.subspan(off, ml_dsa_ntt::N)), poly_t(poly_hi.subspan(off, ml_dsa_ntt::N)), poly_t(poly_lo.subspan(off, ml_dsa_ntt::N)));
@@ -1026,12 +967,11 @@ power2round(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> poly,
 
 // Given two matrices ( in NTT domain ) of compatible dimension, where each matrix element is a degree-255 polynomial
 // over Z_q, this routine multiplies them, computing resulting matrix.
-template<size_t a_rows, size_t a_cols, size_t b_rows, size_t b_cols>
+template <size_t a_rows, size_t a_cols, size_t b_rows, size_t b_cols>
 static inline constexpr void
 matrix_multiply(std::span<const ml_dsa_field::zq_t, a_rows *a_cols *ml_dsa_ntt::N> a,
     std::span<const ml_dsa_field::zq_t, b_rows *b_cols *ml_dsa_ntt::N> b,
-    std::span<ml_dsa_field::zq_t, a_rows *b_cols *ml_dsa_ntt::N> c)
-    requires(ml_dsa_params::check_matrix_dim(a_cols, b_rows)) {
+    std::span<ml_dsa_field::zq_t, a_rows *b_cols *ml_dsa_ntt::N> c) {
     std::array<ml_dsa_field::zq_t, ml_dsa_ntt::N> tmp{};
     auto tmp_span = poly_t(tmp);
 
@@ -1055,7 +995,7 @@ matrix_multiply(std::span<const ml_dsa_field::zq_t, a_rows *a_cols *ml_dsa_ntt::
 
 // Given a vector ( of dimension k x 1 ) of degree-255 polynomials, this routine adds it to another polynomial vector of
 // same dimension s.t. destination vector is mutated.
-template<size_t k>
+template <size_t k>
 static inline constexpr void
 add_to(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> dst) {
     for (size_t i = 0; i < k; i++) {
@@ -1068,7 +1008,7 @@ add_to(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<ml_d
 }
 
 // Given a vector ( of dimension k x 1 ) of degree-255 polynomials, this routine negates each coefficient.
-template<size_t k>
+template <size_t k>
 static inline constexpr void
 neg(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     for (size_t i = 0; i < k; i++) {
@@ -1082,7 +1022,7 @@ neg(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
 
 // Given a vector ( of dimension k x 1 ) of degree-255 polynomials s.t. each coefficient ∈ [-x, x], this routine
 // subtracts each coefficient from x so that coefficients now stay in [0, 2x].
-template<size_t k, uint32_t x>
+template <size_t k, uint32_t x>
 static inline constexpr void
 sub_from_x(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     for (size_t i = 0; i < k; i++) {
@@ -1093,7 +1033,7 @@ sub_from_x(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
 
 // Given a vector ( of dimension k x 1 ) of degree-255 polynomials, this routine encodes each of those polynomials into
 // 32 x sbw -bytes, writing to a (k x 32 x sbw) -bytes destination array.
-template<size_t k, size_t sbw>
+template <size_t k, size_t sbw>
 static inline constexpr void
 encode(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<uint8_t, (k *sbw *ml_dsa_ntt::N) / std::numeric_limits<uint8_t>::digits> dst) {
     // Byte length of degree-255 polynomial after serialization
@@ -1109,7 +1049,7 @@ encode(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<uint
 
 // Given a byte array of length (k x 32 x sbw) -bytes, this routine decodes them into k degree-255 polynomials, writing
 // them to a column vector of dimension k x 1.
-template<size_t k, size_t sbw>
+template <size_t k, size_t sbw>
 static inline constexpr void
 decode(std::span<const uint8_t, (k *sbw *ml_dsa_ntt::N) / std::numeric_limits<uint8_t>::digits> src, std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> dst) {
     // Byte length of degree-255 polynomial after serialization
@@ -1124,7 +1064,7 @@ decode(std::span<const uint8_t, (k *sbw *ml_dsa_ntt::N) / std::numeric_limits<ui
 }
 
 // Given a vector (of dimension k x 1) of degree-255 polynomials, it extracts out high order bits from each coefficient.
-template<size_t k, uint32_t alpha>
+template <size_t k, uint32_t alpha>
 static inline constexpr void
 highbits(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> dst) {
     for (size_t i = 0; i < k; i++) {
@@ -1134,7 +1074,7 @@ highbits(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<ml
 }
 
 // Given a vector (of dimension k x 1) of degree-255 polynomials, it extracts out low order bits from each coefficient.
-template<size_t k, uint32_t alpha>
+template <size_t k, uint32_t alpha>
 static inline constexpr void
 lowbits(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> dst) {
     for (size_t i = 0; i < k; i++) {
@@ -1145,7 +1085,7 @@ lowbits(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src, std::span<ml_
 
 // Given a vector ( of dimension k x 1 ) of degree-255 polynomials and one multiplier polynomial, this routine performs
 // k pointwise polynomial multiplications when each of these polynomials are in their NTT representation.
-template<size_t k>
+template <size_t k>
 static inline constexpr void
 mul_by_poly(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly,
     std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> src_vec,
@@ -1157,7 +1097,7 @@ mul_by_poly(std::span<const ml_dsa_field::zq_t, ml_dsa_ntt::N> poly,
 }
 
 // Computes infinity norm of a vector ( of dimension k x 1 ) of degree-255 polynomials.
-template<size_t k>
+template <size_t k>
 static inline constexpr ml_dsa_field::zq_t
 infinity_norm(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     auto res = ml_dsa_field::zq_t::zero();
@@ -1172,7 +1112,7 @@ infinity_norm(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
 
 // Given two vectors (of dimension k x 1) of degree-255 polynomials, this routine computes hint bit for each
 // coefficient, using `make_hint` routine.
-template<size_t k, uint32_t alpha>
+template <size_t k, uint32_t alpha>
 static inline constexpr void
 make_hint(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> polya,
     std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> polyb,
@@ -1186,7 +1126,7 @@ make_hint(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> polya,
 
 // Recovers high order bits of a vector of degree-255 polynomials (i.e. r + z) s.t. hint bits (say h) and another
 // polynomial vector (say r) are provided.
-template<size_t k, uint32_t alpha>
+template <size_t k, uint32_t alpha>
 static inline constexpr void
 use_hint(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> polyh,
     std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> polyr,
@@ -1199,7 +1139,7 @@ use_hint(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> polyh,
 }
 
 // Given a vector (of dimension k x 1) of degree-255 polynomials, it counts number of coefficients having value 1.
-template<size_t k>
+template <size_t k>
 static inline constexpr size_t
 count_1s(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     size_t cnt = 0;
@@ -1213,7 +1153,7 @@ count_1s(std::span<const ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
 }
 
 // Given a vector (of dimension k x 1) of degree-255 polynomials, it shifts each coefficient leftwards by d bits.
-template<size_t k, size_t d>
+template <size_t k, size_t d>
 static inline constexpr void
 shl(std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     for (size_t i = 0; i < k; i++) {
@@ -1233,7 +1173,7 @@ using poly_t = std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N>;
 // sampling ), where each coefficient is a degree-255 polynomial ∈ R_q.
 //
 // See algorithm 32 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<size_t k, size_t l>
+template <size_t k, size_t l>
 static inline constexpr void
 expand_a(std::span<const uint8_t, 32> rho, std::span<ml_dsa_field::zq_t, k *l *ml_dsa_ntt::N> mat) {
     std::array<uint8_t, rho.size() + 2> msg{};
@@ -1283,10 +1223,9 @@ expand_a(std::span<const uint8_t, 32> rho, std::span<ml_dsa_field::zq_t, k *l *m
 // Note, sampled polynomial coefficients are kept in canonical form.
 //
 // See algorithm 33 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t eta, size_t k, uint16_t nonce>
+template <uint32_t eta, size_t k, uint16_t nonce>
 static inline constexpr void
-expand_s(std::span<const uint8_t, 64> rho_prime, std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec)
-    requires(ml_dsa_params::check_eta(eta) && ml_dsa_params::check_nonce(nonce)) {
+expand_s(std::span<const uint8_t, 64> rho_prime, std::span<ml_dsa_field::zq_t, k *ml_dsa_ntt::N> vec) {
     constexpr auto eta_value = ml_dsa_field::zq_t(eta);
 
     std::array<uint8_t, rho_prime.size() + 2> msg{};
@@ -1351,10 +1290,9 @@ expand_s(std::span<const uint8_t, 64> rho_prime, std::span<ml_dsa_field::zq_t, k
 // a l x 1 vector of degree-255 polynomials s.t. each coefficient ∈ [-(gamma1-1), gamma1].
 //
 // See algorithm 34 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t gamma1, size_t l>
+template <uint32_t gamma1, size_t l>
 static inline constexpr void
-expand_mask(std::span<const uint8_t, 64> seed, const uint16_t nonce, std::span<ml_dsa_field::zq_t, l *ml_dsa_ntt::N> vec)
-    requires(ml_dsa_params::check_gamma1(gamma1)) {
+expand_mask(std::span<const uint8_t, 64> seed, const uint16_t nonce, std::span<ml_dsa_field::zq_t, l *ml_dsa_ntt::N> vec) {
     constexpr size_t gamma1_bitwidth = std::bit_width(gamma1);
 
     std::array<uint8_t, seed.size() + 2> msg{};
@@ -1386,10 +1324,9 @@ expand_mask(std::span<const uint8_t, 64> seed, const uint16_t nonce, std::span<m
 // remaining (256 - tau) -many set to 0 s.t. lambda = bit-security level of the respective ML-DSA instantiation.
 //
 // See algorithm 29 of ML-DSA standard @ https://doi.org/10.6028/NIST.FIPS.204.
-template<uint32_t tau, size_t lambda>
+template <uint32_t tau, size_t lambda>
 static inline constexpr void
-sample_in_ball(std::span<const uint8_t, (2 * lambda) / std::numeric_limits<uint8_t>::digits> seed, std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly)
-    requires(ml_dsa_params::check_tau(tau)) {
+sample_in_ball(std::span<const uint8_t, (2 * lambda) / std::numeric_limits<uint8_t>::digits> seed, std::span<ml_dsa_field::zq_t, ml_dsa_ntt::N> poly) {
     std::array<uint8_t, 8> tau_bits{};
     std::array<uint8_t, shake<256>::rate / std::numeric_limits<uint8_t>::digits> buf{};
 
@@ -1433,7 +1370,7 @@ sample_in_ball(std::span<const uint8_t, (2 * lambda) / std::numeric_limits<uint8
 }
 
 // ML-DSA FIPS 204
-template<size_t k, size_t l, size_t d, uint32_t eta, uint32_t gamma1, uint32_t gamma2, uint32_t tau, uint32_t beta, size_t omega, size_t lambda>
+template <size_t k, size_t l, size_t d, uint32_t eta, uint32_t gamma1, uint32_t gamma2, uint32_t tau, uint32_t beta, size_t omega, size_t lambda>
 struct ml_dsa_base {
     // Byte length of seed, required for key generation.
     static inline constexpr size_t KeygenSeedByteLen = 32;
@@ -1891,7 +1828,7 @@ public:
 };
 
 // use some common values (d and beta)
-template<size_t k, size_t l, uint32_t eta, uint32_t gamma1, uint32_t gamma2, uint32_t tau, size_t omega, size_t lambda>
+template <size_t k, size_t l, uint32_t eta, uint32_t gamma1, uint32_t gamma2, uint32_t tau, size_t omega, size_t lambda>
 struct ml_dsa_base2 : ml_dsa_base<k,l,13,eta,gamma1,gamma2,tau,tau*eta,omega,lambda> {};
 
 template <auto>
