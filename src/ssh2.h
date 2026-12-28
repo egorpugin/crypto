@@ -869,6 +869,7 @@ struct ssh2 {
                 m.command = "ls -al .ssh";
                 auto m2 = co_await send_and_expect_message<SSH_MSG_CHANNEL_SUCCESS>(s, m, h_base);
                 auto m3 = co_await expect_packet<SSH_MSG_CHANNEL_DATA>(s, h_base);
+                println("[{}@{} ~]$ {}\n{}", user, address, (std::string&)m.command, (std::string&)m3.data);
                 auto m4 = co_await expect_packet<SSH_MSG_CHANNEL_EOF>(s, h_base);
                 auto m5 = co_await expect_packet<SSH_MSG_CHANNEL_REQUEST_exit_status>(s, h_base);
                 auto m6 = co_await expect_packet<SSH_MSG_CHANNEL_CLOSE>(s, h_base);
@@ -898,7 +899,7 @@ struct ssh2 {
         ++sequence.client_to_server;
     }
     awaitable<void> send(auto &s, auto &buffers, auto &h_base) {
-        auto [cs_len, cs] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(h_base, k.encryption_key.client_to_server, sequence.client_to_server); }, kex, ea);
+        auto [cs_len, cs] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(k.h_base, k.encryption_key.client_to_server, sequence.client_to_server); }, kex, ea);
         co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
         ++sequence.client_to_server;
     }
