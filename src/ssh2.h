@@ -303,6 +303,7 @@ struct ssh2 {
     u8 recvbuf[40000];
     size_t recvbuf_bytes{};
     pair<u64> sequence{};
+    bool use_cipher{};
 
     //
     struct chacha20_poly1305 {
@@ -412,9 +413,15 @@ struct ssh2 {
     using mlkem768_nistp256_sha256 = mlkem_curve_sha<mlkem768, ec::secp256r1, sha256>;
     using mlkem1024_nistp384_sha384 = mlkem_curve_sha<mlkem1024, ec::secp384r1, sha384>;
 
-    using key_exchange_algorithm_type = variant<mlkem1024_nistp384_sha384>;
+    // more common first
+    //using key_exchange_algorithm_types = types<mlkem768_25519_sha256, curve25519_sha256, mlkem768_nistp256_sha256, mlkem1024_nistp384_sha384>;
+    //using key_exchange_algorithm_type = key_exchange_algorithm_types::variant_type;
+    using key_exchange_algorithm_type = variant<mlkem768_25519_sha256>;
 
     key_exchange_algorithm_type kex;
+
+    // ssh-mldsa44-ed25519
+    // https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/
 
     //
     struct ssh_ed25519 {
@@ -625,6 +632,11 @@ struct ssh2 {
         string description;
         string language;
     };
+    struct SSH_MSG_UNIMPLEMENTED {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_UNIMPLEMENTED;
+
+        length_type packet_sequence_number_of_rejected_message;
+    };
     using message_type = variant<SSH_MSG_DEBUG>;
 
     //
@@ -713,21 +725,12 @@ struct ssh2 {
             visit(kex, [&](auto &k) {
                 auto pubk = k.public_key();
                 m.bytes = (bytes_concept)pubk;
-                //m.length = pubk.size();
-                //m.bytes.resize(pubk.size());
-                //memcpy(m.bytes.data(), pubk.data(), pubk.size());
             });
             co_await send_message(s, m);
         }
 
         {
-            //auto server_kex_reply = co_await expect_message(s, message_id::SSH_MSG_KEX_ECDH_REPLY);
-            auto server_kex_reply = co_await expect_packet(s, message_id::SSH_MSG_KEX_ECDH_REPLY);
-            stream skr{server_kex_reply};
-            packet &p = skr;
-            message_id &type = skr;
-            SSH_MSG_KEX_ECDH_REPLY m;
-            skr.read_message(m);
+            auto m = co_await expect_packet<SSH_MSG_KEX_ECDH_REPLY>(s);
 
             co_await send_message(s, SSH_MSG_NEWKEYS{});
             co_await expect_packet(s, message_id::SSH_MSG_NEWKEYS);
@@ -745,7 +748,9 @@ struct ssh2 {
             visit(server_key, [&](auto &sk) { sk.verify(m.host_key_raw(), session_id, m.signature_raw()); });
             //std::println("verify ok");
 
-            auto h_base = visit(kex, [&](auto &k) {
+            use_cipher = true;
+
+            visit(kex, [&](auto &k) {
                 k.h_base.update(K_mpint);
                 k.h_base.update(session_id);
 
@@ -765,15 +770,13 @@ struct ssh2 {
                 k.initial_iv = next_pair();
                 k.encryption_key = next_pair();
                 k.integrity_key = next_pair();
-
-                return k.h_base;
             });
 
             {
                 SSH_MSG_SERVICE_REQUEST m;
                 m.request = "ssh-userauth"sv;
-                co_await send_message(s, m, h_base);
-                co_await expect_packet(s, message_id::SSH_MSG_SERVICE_ACCEPT, h_base);
+                co_await send_message(s, m);
+                co_await expect_packet(s, message_id::SSH_MSG_SERVICE_ACCEPT);
             }
 
             // auth
@@ -791,16 +794,12 @@ struct ssh2 {
                 m.service_name = service;
                 m.algname = alg;
                 m.pubk = raw_pubk;
-                co_await send_message(s, m, h_base);
+                co_await send_message(s, m);
 
-                auto pkt = co_await receive_packet(s, h_base);
+                auto pkt = co_await receive_packet(s);
                 auto &p = *(packet *)pkt.data();
                 if (p.payload()->packet_type == message_id::SSH_MSG_USERAUTH_FAILURE) {
-                    stream skr{pkt};
-                    packet &p = skr;
-                    message_id &type = skr;
-                    SSH_MSG_USERAUTH_FAILURE m;
-                    skr.read_message(m);
+                    auto m = packet_to_type<SSH_MSG_USERAUTH_FAILURE>(pkt);
                     if (!m.partial_success) {
                         throw std::runtime_error{"auth error"};
                     }
@@ -839,9 +838,9 @@ struct ssh2 {
                     m.signature.add_data_with_length(alg);
                     m.signature.add_data_with_length(sig);
                 }
-                co_await send_message(s, m, h_base);
+                co_await send_message(s, m);
 
-                auto pkt = co_await receive_packet(s, h_base);
+                auto pkt = co_await receive_packet(s);
                 auto &p = *(packet *)pkt.data();
                 if (p.payload()->packet_type != message_id::SSH_MSG_USERAUTH_SUCCESS) {
                     throw std::runtime_error{"auth error"};
@@ -857,7 +856,7 @@ struct ssh2 {
                 m.sender_channel = our_channel;
                 m.initial_window_size = 1 << 20;
                 m.maximum_packet_size = 32768;
-                auto m2 = co_await send_and_expect_message<SSH_MSG_CHANNEL_OPEN_CONFIRMATION>(s, m, h_base);
+                auto m2 = co_await send_and_expect_message<SSH_MSG_CHANNEL_OPEN_CONFIRMATION>(s, m);
 
                 channel_map[m.sender_channel] = m2.sender_channel;
             }
@@ -867,40 +866,40 @@ struct ssh2 {
                 m.request_type = "exec";
                 m.want_reply = 1;
                 m.command = "ls -al .ssh";
-                auto m2 = co_await send_and_expect_message<SSH_MSG_CHANNEL_SUCCESS>(s, m, h_base);
-                auto m3 = co_await expect_packet<SSH_MSG_CHANNEL_DATA>(s, h_base);
+                auto m2 = co_await send_and_expect_message<SSH_MSG_CHANNEL_SUCCESS>(s, m);
+                auto m3 = co_await expect_packet<SSH_MSG_CHANNEL_DATA>(s);
                 println("[{}@{} ~]$ {}\n{}", user, address, (std::string&)m.command, (std::string&)m3.data);
-                auto m4 = co_await expect_packet<SSH_MSG_CHANNEL_EOF>(s, h_base);
-                auto m5 = co_await expect_packet<SSH_MSG_CHANNEL_REQUEST_exit_status>(s, h_base);
-                auto m6 = co_await expect_packet<SSH_MSG_CHANNEL_CLOSE>(s, h_base);
+                auto m4 = co_await expect_packet<SSH_MSG_CHANNEL_EOF>(s);
+                auto m5 = co_await expect_packet<SSH_MSG_CHANNEL_REQUEST_exit_status>(s);
+                auto m6 = co_await expect_packet<SSH_MSG_CHANNEL_CLOSE>(s);
                 SSH_MSG_CHANNEL_CLOSE m7;
                 m.recipient_channel = channel_map[our_channel];
-                co_await send_message(s, m7, h_base);
+                co_await send_message(s, m7);
             }
 
             {
                 SSH_MSG_DISCONNECT m;
                 m.reason = 11;//SSH_DISCONNECT_BY_APPLICATION;
-                co_await send_message(s, m, h_base);
+                co_await send_message(s, m);
             }
         }
     }
     template <typename T>
-    awaitable<T> send_and_expect_message(auto &s, auto &&m, auto &&h_base) {
-        co_await send_message(s, m, h_base);
-        co_return co_await expect_packet<T>(s, h_base);
+    awaitable<T> send_and_expect_message(auto &s, auto &&m) {
+        co_await send_message(s, m);
+        co_return co_await expect_packet<T>(s);
     }
-    awaitable<void> send_message(auto &s, auto &&m, auto &&...args) {
+    awaitable<void> send_message(auto &s, auto &&m) {
         send_buffers buffers{ m };
-        co_await send(s, buffers, args...);
+        co_await send(s, buffers);
     }
     awaitable<void> send(auto &s, auto &buffers) {
-        co_await buffers.send(s);
-        ++sequence.client_to_server;
-    }
-    awaitable<void> send(auto &s, auto &buffers, auto &h_base) {
-        auto [cs_len, cs] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(k.h_base, k.encryption_key.client_to_server, sequence.client_to_server); }, kex, ea);
-        co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
+        if (use_cipher) {
+            auto [cs_len, cs] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(k.h_base, k.encryption_key.client_to_server, sequence.client_to_server); }, kex, ea);
+            co_await buffers.send_chacha20_poly1305(s, cs_len, cs);
+        } else {
+            co_await buffers.send(s);
+        }
         ++sequence.client_to_server;
     }
     awaitable<std::string> receive_hello(auto &s) {
@@ -920,67 +919,57 @@ struct ssh2 {
         co_return str;
     }
     awaitable<std::string> receive_packet(auto &s) {
-        auto lensz = sizeof(packet::length);
-        if (recvbuf_bytes == 0) {
+        std::string r;
+        if (!use_cipher) {
+            auto lensz = sizeof(packet::length);
+            if (recvbuf_bytes == 0) {
+                co_await s.async_read(bytes_concept{recvbuf, lensz});
+            }
+            auto &p = *(packet *)recvbuf;
+            size_t to_recv = p.length;
+            if (to_recv > 35000) {
+                throw std::runtime_error{ "too big packet" };
+            }
+            if (recvbuf_bytes) {
+                lensz = recvbuf_bytes;
+                to_recv -= recvbuf_bytes - sizeof(packet::length);
+                recvbuf_bytes = 0;
+            }
+            if (to_recv) {
+                co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv});
+            }
+            r.append((char*)recvbuf, p.length);
+        } else {
+            auto [sc_len, sc] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(k.h_base, k.encryption_key.server_to_client, sequence.server_to_client); }, kex, ea);
+            auto lensz = sizeof(packet::length);
             co_await s.async_read(bytes_concept{recvbuf, lensz});
-        }
-        auto &p = *(packet *)recvbuf;
-        size_t to_recv = p.length;
-        if (to_recv > 35000) {
-            throw std::runtime_error{ "too big packet" };
-        }
-        if (recvbuf_bytes) {
-            lensz = recvbuf_bytes;
-            to_recv -= recvbuf_bytes - sizeof(packet::length);
-            recvbuf_bytes = 0;
-        }
-        if (to_recv) {
-            co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv});
+            length_type l;
+            sc_len.cipher(recvbuf, (u8*)&l, lensz); // don't write to recvbuf, because we need to calc tag
+            size_t to_recv = l;
+            if (to_recv > 35000) {
+                throw std::runtime_error{ "too big packet" };
+            }
+            constexpr auto tag_size = 16;
+            co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv + tag_size});
+            array<32> otk;
+            memcpy(otk.data(), sc.block, 32);
+            u8 tag[tag_size];
+            poly1305_auth(tag, recvbuf, to_recv + lensz, otk.data());
+            if (memcmp(tag, recvbuf + to_recv + lensz, tag_size) != 0) {
+                throw std::runtime_error{ "bad auth tag" };
+            }
+            memcpy(recvbuf, (u8*)&l, lensz);
+            sc.cipher(recvbuf + lensz, recvbuf + lensz, to_recv);
+            r.append((char*)recvbuf, to_recv + lensz);
         }
         ++sequence.server_to_client;
-        co_return std::string{ (char*)recvbuf, p.length };
-    }
-    awaitable<std::string> receive_packet(auto &s, auto &h_base) {
-        auto [sc_len, sc] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(k.h_base, k.encryption_key.server_to_client, sequence.server_to_client); }, kex, ea);
-        auto lensz = sizeof(packet::length);
-        co_await s.async_read(bytes_concept{recvbuf, lensz});
-        ++sequence.server_to_client;
-        length_type l;
-        sc_len.cipher(recvbuf, (u8*)&l, lensz); // don't write to recvbuf, because we need to calc tag
-        size_t to_recv = l;
-        if (to_recv > 35000) {
-            throw std::runtime_error{ "too big packet" };
-        }
-        constexpr auto tag_size = 16;
-        co_await s.async_read(bytes_concept{recvbuf + lensz, to_recv + tag_size});
-        array<32> otk;
-        memcpy(otk.data(), sc.block, 32);
-        u8 tag[tag_size];
-        poly1305_auth(tag, recvbuf, to_recv + lensz, otk.data());
-        if (memcmp(tag, recvbuf + to_recv + lensz, tag_size) != 0) {
-            throw std::runtime_error{ "bad auth tag" };
-        }
-        memcpy(recvbuf, (u8*)&l, lensz);
-        sc.cipher(recvbuf + lensz, recvbuf + lensz, to_recv);
-        co_return std::string{ (char*)recvbuf, to_recv + lensz };
+        co_return r;
     }
     awaitable<std::string> expect_packet(auto &s, auto type) {
         auto pkt = co_await receive_packet(s);
         auto &p = *(packet *)pkt.data();
-        if (p.payload()->packet_type != type) {
-            throw std::runtime_error{std::format("unexpected packet: got {}, expected {}", (u8)p.payload()->packet_type, (u8)type)};
-        }
-        co_return pkt;
-    }
-    awaitable<std::string> expect_packet(auto &s, auto type, auto &h_base) {
-        auto pkt = co_await receive_packet(s, h_base);
-        auto &p = *(packet *)pkt.data();
         if (p.payload()->packet_type == message_id::SSH_MSG_GLOBAL_REQUEST) {
-            stream skr{pkt};
-            packet &p = skr;
-            message_id &type2 = skr;
-            SSH_MSG_GLOBAL_REQUEST m;
-            skr.read_message(m);
+            auto m = packet_to_type<SSH_MSG_GLOBAL_REQUEST>(pkt);
             bool ok{true};
             if (0) {
             } else if (m.request == "hostkeys"sv || m.request == "hostkeys-00@openssh.com"sv) {
@@ -991,42 +980,37 @@ struct ssh2 {
                 throw std::runtime_error{"unimplemented"};
             }
             if (ok) {
-                co_return co_await expect_packet(s, type, h_base);
+                co_return co_await expect_packet(s, type);
             }
         }
         if (p.payload()->packet_type == message_id::SSH_MSG_UNIMPLEMENTED) {
-            stream skr{pkt};
-            packet &p = skr;
-            message_id &type2 = skr;
-            length_type packet_sequence_number = skr;
+            auto m = packet_to_type<SSH_MSG_UNIMPLEMENTED>(pkt);
             throw std::runtime_error{"SSH_MSG_UNIMPLEMENTED"};
         }
         if (p.payload()->packet_type == message_id::SSH_MSG_DEBUG) {
-            stream skr{pkt};
-            packet &p = skr;
-            message_id &type2 = skr;
-            SSH_MSG_DEBUG m;
-            skr.read_message(m);
+            auto m = packet_to_type<SSH_MSG_DEBUG>(pkt);
             std::println("{}", (std::string&)m.message);
-            co_return co_await expect_packet(s, type, h_base);
+            co_return co_await expect_packet(s, type);
         }
         if (p.payload()->packet_type == message_id::SSH_MSG_CHANNEL_WINDOW_ADJUST) {
-            co_return co_await expect_packet(s, type, h_base);
+            co_return co_await expect_packet(s, type);
         }
         if (p.payload()->packet_type != type) {
             throw std::runtime_error{std::format("unexpected packet: got {}, expected {}", (u8)p.payload()->packet_type, (u8)type)};
         }
         co_return pkt;
     }
-    template <typename T>
-    awaitable<T> expect_packet(auto &s, auto &h_base) {
-        auto pkt = co_await expect_packet(s, T::message_id, h_base);
+    template <typename T> awaitable<T> expect_packet(auto &s) {
+        auto pkt = co_await expect_packet(s, T::message_id);
+        co_return packet_to_type<T>(pkt);
+    }
+    template <typename T> static T packet_to_type(auto &pkt) {
         stream skr{pkt};
         packet &p = skr;
         message_id &type = skr;
-        T m2;
-        skr.read_message(m2);
-        co_return m2;
+        T m;
+        skr.read_message(m);
+        return m;
     }
 };
 
