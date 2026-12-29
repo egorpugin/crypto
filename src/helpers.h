@@ -73,9 +73,19 @@ struct array_gost : array<N> {
 template <auto N>
 using array_little = array_gost<N>;
 
-template <typename... Types>
+template <typename Type, typename... Types>
 struct types {
-    using variant_type = std::variant<Types...>;
+    using variant_type = std::variant<Type, Types...>;
+
+    static auto for_each(auto &&f) {
+        using rettype = decltype(f((Type**)nullptr));
+        if constexpr (std::same_as<rettype, void>) {
+            f((Type**)nullptr);
+            (f((Types**)nullptr),...);
+        } else {
+            return f((Type**)nullptr) || (f((Types**)nullptr) || ... || false);
+        }
+    }
 };
 
 template<std::size_t N>
