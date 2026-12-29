@@ -37,7 +37,9 @@
 #include "email.h"
 #include "ed25519.h"
 #include "ed448.h"
+#ifdef __cpp_expansion_statements
 #include "ssh2.h"
+#endif
 #include "cshake.h"
 #include "io.h"
 
@@ -3643,8 +3645,10 @@ void test_ssh2() {
 
     using namespace crypto;
 
+#ifdef __cpp_expansion_statements
     ssh2 s;
     s.connect("fedora@software-network.org"sv);
+#endif
 
     LOG_TEST_END();
 }
