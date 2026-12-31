@@ -431,6 +431,8 @@ struct ssh2 {
         std::map<std::string, std::string> env;
         std::string command;
         std::optional<int> exit_status;
+        std::string in, out, err;
+        std::function<void(std::string)> fout, ferr;
     };
 
     //
@@ -923,6 +925,12 @@ struct ssh2 {
             }
             int stop{};
             while (stop != 2) {
+                if (!e.in.empty()) {
+                    SSH_MSG_CHANNEL_DATA m;
+                    m.recipient_channel = channel_map[chan];
+                    m.data = std::move(e.in);
+                    co_await send_message(m);
+                }
                 auto m3 = co_await expect_channel_message<
                     SSH_MSG_CHANNEL_DATA,
                     SSH_MSG_CHANNEL_EXTENDED_DATA,
@@ -944,8 +952,15 @@ struct ssh2 {
                         e.exit_status = v.exit_status;
                         ++stop;
                     },
-                    [&](auto &v){
-                        println("{}", (std::string&)v.data);
+                    [&](SSH_MSG_CHANNEL_DATA &v){
+                        e.out += v.data;
+                        if (e.fout) {e.fout(v.data);}
+                        //std::print("{}", (std::string&)v.data);
+                    },
+                    [&](SSH_MSG_CHANNEL_EXTENDED_DATA &v){
+                        e.err += v.data;
+                        if (e.ferr) {e.ferr(v.data);}
+                        //std::print("{}", (std::string&)v.data);
                     }
                 );
             }

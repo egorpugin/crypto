@@ -42,6 +42,7 @@
 #endif
 #include "cshake.h"
 #include "io.h"
+#include "git.h"
 
 // TODO: dns - doh dot (port 853)?
 // curveSM2MLKEM768
@@ -3668,6 +3669,10 @@ void test_ssh2() {
         e.command = cmd;
         println("[{}@{} ~]$ {}", s.user, s.address, cmd);
         s.exec(e);
+        if (!e.out.empty())
+        std::println("out =\n{}", e.out);
+        if (!e.err.empty())
+        std::println("err =\n{}", e.err);
         if (!e.exit_status || *e.exit_status) {
             throw std::runtime_error{std::format("error during command '{}', code = {}", cmd, e.exit_status ? *e.exit_status : -1)};
         }
@@ -3682,7 +3687,21 @@ void test_ssh2() {
     {
         ssh2 s{ctx};
         s.connect("git@github.com"sv, root / "id_rsa_egorpugin");
-        exec(s, "git-upload-pack /egorpugin/cryptoxx.git");
+        e.fout = [&](auto &&s){
+            std::print("{}", s);
+            if (s.contains("0000"sv)) {
+                e.in = make_git_command(
+                    "ls-refs",
+                    "peel",
+                    "symrefs",
+                    "ref-prefix HEAD"
+                );
+            }
+        };
+        e.ferr = [](auto &&s){
+            std::print("{}", s);
+        };
+        exec(s, "git-upload-pack /egorpugin/test.git");
         s.close();
     }
 #endif
