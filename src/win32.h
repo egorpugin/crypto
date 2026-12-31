@@ -130,6 +130,7 @@ struct io_callback {
     std::coroutine_handle<> h;
 
     void operator()() {
+        //std::println("running coro {}", *(void**)&h);
         h();
     }
 };
@@ -146,6 +147,8 @@ std::string last_error_to_string(auto e) {
     return r;
 }
 
+struct executor;
+executor *current_ex;
 struct executor {
     handle port;
     std::atomic_bool stopped{ false };
@@ -164,6 +167,8 @@ struct executor {
         }
     }
     void run_one() {
+        current_ex = this;
+
         DWORD bytes;
         ULONG_PTR key;
         io_callback *o{ nullptr };
@@ -204,6 +209,34 @@ struct executor {
             coro.p->eh = eh;
         }
         coro.p->needs_destruction = true;
+    }
+    [[nodiscard]]
+    auto co_spawn(auto &&coro) {
+        struct scoped_thrower {
+            std::exception_ptr *eptr{};
+            scoped_thrower() {
+                eptr = new std::exception_ptr;
+            }
+            scoped_thrower(scoped_thrower &&e) {
+                eptr = e.eptr;
+                e.eptr = nullptr;
+            }
+            ~scoped_thrower() noexcept(false) {
+                if (eptr && *eptr) {
+                    auto e = *eptr;
+                    delete eptr;
+                    std::rethrow_exception(e);
+                }
+                delete eptr;
+            }
+        };
+        scoped_thrower t;
+        co_spawn(coro, [eptr = t.eptr](auto &&e) {
+            if (e) {
+                *eptr = e;
+            }
+        });
+        return t;
     }
 
     // rename to work?
@@ -452,6 +485,54 @@ using endpoint = win32::endpoint;
 using tcp_socket = win32::tcp_socket;
 using udp_socket = win32::udp_socket;
 using executor = win32::executor;
+
+struct async_mutex {
+    struct lock {
+        async_mutex &m;
+
+        ~lock() {
+            m.unlock();
+        }
+    };
+    struct aw {
+        async_mutex &m;
+        std::coroutine_handle<> h;
+
+        bool await_ready() {
+            return m.try_lock(*this);
+        }
+        auto await_suspend(auto &&h) {
+            this->h = h;
+        }
+        lock await_resume() {return {m};}
+    };
+
+    std::list<aw*> list;
+
+    auto operator co_await() {
+        return aw{*this};
+    }
+    bool try_lock(aw &a) {
+        if (list.empty()) {
+            list.push_back(&a);
+            return true;
+        }
+        list.push_back(&a);
+        return false;
+    }
+    void unlock() {
+        list.pop_front();
+        if (!list.empty()) {
+            //list.front()->h();
+            auto io = new win32::io_callback{};
+            io->h = list.front()->h;
+            //std::println("scheduling coro {}", *(void**)&io->h);
+            win32::current_ex->register_job();
+            PostQueuedCompletionStatus(win32::current_ex->port, 0, 0, (LPOVERLAPPED)io);
+        }
+    }
+    //std::coroutine_handle<> next;
+};
 
 } // namespace crypto
 

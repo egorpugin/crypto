@@ -37,7 +37,7 @@
 #include "email.h"
 #include "ed25519.h"
 #include "ed448.h"
-#ifdef __cpp_expansion_statements
+#if defined(__cpp_expansion_statements) || defined(__clang__)
 #include "ssh2.h"
 #endif
 #include "cshake.h"
@@ -3645,9 +3645,46 @@ void test_ssh2() {
 
     using namespace crypto;
 
-#ifdef __cpp_expansion_statements
-    ssh2 s;
-    s.connect("fedora@software-network.org"sv);
+#if defined(__cpp_expansion_statements) || defined(__clang__)
+    auto &ctx = crypto::default_io_context();
+
+    path root;
+    if (const char* env_profile = std::getenv(
+#ifdef _WIN32
+        "USERPROFILE"
+#else
+        "HOME"
+#endif
+    )) {
+        root = std::filesystem::path(env_profile);
+    } else {
+        throw;
+    }
+    root /= ".ssh";
+
+    ssh2::exec_data e;
+    e.env["GIT_PROTOCOL"] = "version=2";
+    auto exec = [&](auto &&s, auto &&cmd) {
+        e.command = cmd;
+        println("[{}@{} ~]$ {}", s.user, s.address, cmd);
+        s.exec(e);
+        if (!e.exit_status || *e.exit_status) {
+            throw std::runtime_error{std::format("error during command '{}', code = {}", cmd, e.exit_status ? *e.exit_status : -1)};
+        }
+    };
+    {
+        ssh2 s{ctx};
+        s.connect("fedora@software-network.org"sv, root / "id_rsa");
+        exec(s, "ls -al .ssh");
+        exec(s, "ls -al");
+        s.close();
+    }
+    {
+        ssh2 s{ctx};
+        s.connect("git@github.com"sv, root / "id_rsa_egorpugin");
+        exec(s, "git-upload-pack /egorpugin/cryptoxx.git");
+        s.close();
+    }
 #endif
 
     LOG_TEST_END();
@@ -4414,11 +4451,11 @@ int main() {
         // test_mlkem();
         //test_mldsa();
         //test_slh_dsa();
-        test_dns();
-        test_tls();
+        //test_dns();
+        //test_tls();
         //test_email();
-        //test_ssh2();
-        test_different();
+        test_ssh2();
+        //test_different();
 
         return return_code();
     } catch (std::exception &e) {

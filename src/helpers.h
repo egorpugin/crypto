@@ -676,7 +676,11 @@ template <typename T = void> struct awaitable {
         std::function<void(std::exception_ptr)> eh;
         bool needs_destruction{};
 
-        auto get_return_object() { return awaitable{this, std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        auto get_return_object() {
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            //std::println("creating coro {}", *(void**)&h);
+            return awaitable{this, h};
+        }
         auto initial_suspend() {
             struct awaitable {
                 promise_type *p{};
@@ -723,6 +727,7 @@ template <typename T = void> struct awaitable {
 
     ~awaitable() {
         if (h && !p->needs_destruction) {
+            //std::println("destroying coro {}", *(void**)&h);
             h.destroy();
         }
     }

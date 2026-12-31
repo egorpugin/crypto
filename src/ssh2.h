@@ -56,6 +56,7 @@ struct ssh2 {
 
     using length_type = bigendian_unsigned<4>;
     using cookie_type = u8[16];
+    using channel_type = uint32_t;
 
     struct packet {
         length_type length;
@@ -426,7 +427,15 @@ struct ssh2 {
     //
     using server_host_key_algorithm_type = variant<ssh_ed25519>;
 
+    struct exec_data {
+        std::map<std::string, std::string> env;
+        std::string command;
+        std::optional<int> exit_status;
+    };
+
     //
+    executor &ctx;
+    tcp_socket s{ctx};
     std::string_view address;
     std::string_view user;
     dns_packet::a ip;
@@ -435,7 +444,10 @@ struct ssh2 {
     size_t recvbuf_bytes{};
     pair<u64> sequence{};
     bool use_cipher{};
+    async_mutex am, am2;
+    std::map<channel_type, std::list<std::string>> channel_packets;
     //
+    channel_type next_channel{};
     std::map<uint32_t, uint32_t> channel_map;
     //
     encryption_algorithm_type ea;
@@ -604,9 +616,18 @@ struct ssh2 {
         static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_CHANNEL_REQUEST;
 
         length_type recipient_channel;
-        string request_type;
+        string request_type{"exit_status"};
         bool want_reply{};
         length_type exit_status;
+    };
+    struct SSH_MSG_CHANNEL_REQUEST_env {
+        static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_CHANNEL_REQUEST;
+
+        length_type recipient_channel;
+        string request_type{"env"};
+        bool want_reply{};
+        string name;
+        string value;
     };
     struct SSH_MSG_CHANNEL_SUCCESS {
         static inline constexpr auto message_id = ssh2::message_id::SSH_MSG_CHANNEL_SUCCESS;
@@ -660,30 +681,27 @@ struct ssh2 {
         user = addr.substr(0, p);
         address = addr.substr(p+1);
 
-        auto &ctx = crypto::default_io_context();
-        std::exception_ptr eptr;
-        ctx.co_spawn(run(ctx, key_file), [&](auto &&e) {
-            eptr = e;
-            if (eptr) {
-                //std::rethrow_exception(eptr);
-            }
-        });
+        auto st = ctx.co_spawn(run(key_file));
         ctx.run();
-        if (eptr) {
-            std::rethrow_exception(eptr);
-        }
+    }
+    void exec(auto &e) {
+        auto st = ctx.co_spawn(exec_command(e));
+        ctx.run();
+    }
+    void close() {
+        auto st = ctx.co_spawn(co_close());
+        ctx.run();
     }
 
-    awaitable<> run(auto &ctx, const path &key_file) {
+    awaitable<> run(const path &key_file) {
         auto &dns = get_default_dns();
         ip = (co_await dns.query_async<dns_packet::a>(ctx, address)).at(0);
 
-        tcp_socket s{ctx};
         co_await s.async_connect(endpoint{ip.address, port});
 
         auto client_id = "SSH-2.0-sw_0.0.1\r\n"sv;
         co_await s.async_send(client_id);
-        auto server_id = co_await receive_hello(s);
+        auto server_id = co_await receive_hello();
 
         auto add_string1 = [&](auto &&h, auto &&data) {
             length_type sz = data.size();
@@ -713,7 +731,7 @@ struct ssh2 {
             co_await send(s, buffers);
 
             // after client's (some allows, github does not allow server to be first)
-            auto pkt = co_await receive_packet(s);
+            auto pkt = co_await receive_packet();
             stream skr{ pkt };
             packet &skp = skr;
             auto m_s = packet_to_type<SSH_MSG_KEXINIT>(pkt);
@@ -756,8 +774,8 @@ struct ssh2 {
                 auto pubk = k.public_key();
                 m1.bytes = (bytes_concept)pubk;
             });
-            auto m = co_await send_and_expect_message<SSH_MSG_KEX_ECDH_REPLY>(s, m1);
-            co_await send_and_expect_message<SSH_MSG_NEWKEYS>(s, SSH_MSG_NEWKEYS{});
+            auto m = co_await send_and_expect_message<SSH_MSG_KEX_ECDH_REPLY>(m1);
+            co_await send_and_expect_message<SSH_MSG_NEWKEYS>(SSH_MSG_NEWKEYS{});
 
             add_string(m.host_key); // K_S
             visit(kex, [&](auto &k) { add_string(k.public_key()); }); // Q_C
@@ -805,7 +823,7 @@ struct ssh2 {
                 k.integrity_key = next_pair();
             });
 
-            co_await send_and_expect_message<SSH_MSG_SERVICE_ACCEPT>(s, SSH_MSG_SERVICE_REQUEST{"ssh-userauth"});
+            co_await send_and_expect_message<SSH_MSG_SERVICE_ACCEPT>(SSH_MSG_SERVICE_REQUEST{"ssh-userauth"});
 
             // auth
             using hash_type_sig = sha512;
@@ -822,9 +840,9 @@ struct ssh2 {
                 m.service_name = service;
                 m.algname = alg;
                 m.pubk = raw_pubk;
-                co_await send_message(s, m);
+                co_await send_message(m);
 
-                auto pkt = co_await receive_packet(s);
+                auto pkt = co_await receive_packet();
                 auto &p = *(packet *)pkt.data();
                 if (p.payload()->packet_type == message_id::SSH_MSG_USERAUTH_FAILURE) {
                     auto m = packet_to_type<SSH_MSG_USERAUTH_FAILURE>(pkt);
@@ -864,76 +882,172 @@ struct ssh2 {
                 m.signature.add_data_with_length(alg);
                 m.signature.add_data_with_length(sig);
 
-                co_await send_and_expect_message<SSH_MSG_USERAUTH_SUCCESS>(s, m);
+                co_await send_and_expect_message<SSH_MSG_USERAUTH_SUCCESS>(m);
             }
         }
 
-        uint32_t our_channel = 1;
-
-        auto exec_command = [&](auto &&cmd) -> awaitable<void> {
-            auto chan = our_channel++;
-            {
-                SSH_MSG_CHANNEL_OPEN m;
-                m.channel_type = "session"sv;
-                m.sender_channel = chan;
-                m.initial_window_size = 1 << 20;
-                m.maximum_packet_size = 32768;
-                auto m2 = co_await send_and_expect_message<SSH_MSG_CHANNEL_OPEN_CONFIRMATION>(s, m);
-
-                channel_map[m.sender_channel] = m2.sender_channel;
+    }
+    awaitable<> exec_command(exec_data &e) {
+        auto chan = next_channel++;
+        {
+            SSH_MSG_CHANNEL_OPEN m;
+            m.channel_type = "session"sv;
+            m.sender_channel = chan;
+            m.initial_window_size = 1 << 20;
+            m.maximum_packet_size = 32768;
+            auto m2 = co_await send_and_expect_channel_message<SSH_MSG_CHANNEL_OPEN_CONFIRMATION>(m, chan);
+            if ((channel_type)m2.recipient_channel != chan) {
+                throw; // wrong channel
             }
-            {
-                SSH_MSG_CHANNEL_REQUEST_exec m;
-                m.recipient_channel = channel_map[chan];
-                m.request_type = "exec";
-                m.want_reply = 1;
-                m.command = cmd;
-                println("[{}@{} ~]$ {}", user, address, (std::string&)m.command);
-                auto m2 = co_await send_and_expect_message<SSH_MSG_CHANNEL_SUCCESS>(s, m);
-                int stop{};
-                while (stop != 2) {
-                    auto m3 = co_await expect_packet<SSH_MSG_CHANNEL_DATA, SSH_MSG_CHANNEL_EXTENDED_DATA, SSH_MSG_CHANNEL_EOF, SSH_MSG_CHANNEL_REQUEST_exit_status>(s);
-                    visit(m3,
-                        [&](SSH_MSG_CHANNEL_EOF &v){
-                            ++stop;
-                        },
-                        [&](SSH_MSG_CHANNEL_REQUEST_exit_status &v){
-                            ++stop;
-                        },
-                        [&](auto &v){
-                            println("{}", (std::string&)v.data);
-                        }
-                    );
-                }
-                auto m6 = co_await expect_packet<SSH_MSG_CHANNEL_CLOSE>(s);
-                SSH_MSG_CHANNEL_CLOSE m7;
-                m.recipient_channel = channel_map[chan];
-                co_await send_message(s, m7);
-                channel_map.erase(chan);
-            }
-        };
-        // needs mutex
-        //auto x1 = exec_command("ls -al .ssh");
-        //auto x2 = exec_command("ls -al");
-        //co_await x2;
-        //co_await x1;
 
-        co_await exec_command("ls -al .ssh");
-        co_await exec_command("ls -al");
+            channel_map[m.sender_channel] = m2.sender_channel;
+        }
 
+        for (auto &&[k,v] : e.env) {
+            SSH_MSG_CHANNEL_REQUEST_env m;
+            m.recipient_channel = channel_map[chan];
+            m.name = k;
+            m.value = v;
+            co_await send_message(m);
+        }
 
         {
-            SSH_MSG_DISCONNECT m;
-            m.reason = 11;//SSH_DISCONNECT_BY_APPLICATION;
-            co_await send_message(s, m);
+            SSH_MSG_CHANNEL_REQUEST_exec m;
+            m.recipient_channel = channel_map[chan];
+            m.request_type = "exec";
+            m.want_reply = 1;
+            m.command = e.command;
+            auto m2 = co_await send_and_expect_channel_message<SSH_MSG_CHANNEL_SUCCESS>(m, chan);
+            if ((channel_type)m2.recipient_channel != chan) {
+                throw; // wrong channel
+            }
+            int stop{};
+            while (stop != 2) {
+                auto m3 = co_await expect_channel_message<
+                    SSH_MSG_CHANNEL_DATA,
+                    SSH_MSG_CHANNEL_EXTENDED_DATA,
+                    SSH_MSG_CHANNEL_EOF,
+                    SSH_MSG_CHANNEL_REQUEST_exit_status
+                >(chan);
+                visit(m3,
+                    [&](auto &v){
+                        if ((channel_type)v.recipient_channel != chan) {
+                            throw; // wrong channel
+                        }
+                    }
+                );
+                visit(m3,
+                    [&](SSH_MSG_CHANNEL_EOF &v){
+                        ++stop;
+                    },
+                    [&](SSH_MSG_CHANNEL_REQUEST_exit_status &v){
+                        e.exit_status = v.exit_status;
+                        ++stop;
+                    },
+                    [&](auto &v){
+                        println("{}", (std::string&)v.data);
+                    }
+                );
+            }
+            auto m6 = co_await expect_channel_message<SSH_MSG_CHANNEL_CLOSE>(chan);
+            SSH_MSG_CHANNEL_CLOSE m7;
+            m7.recipient_channel = channel_map[chan];
+            co_await send_message(m7);
+            channel_map.erase(chan);
         }
     }
-    template <typename T>
-    awaitable<T> send_and_expect_message(auto &s, auto &&m) {
-        co_await send_message(s, m);
-        co_return co_await expect_packet<T>(s);
+    awaitable<> co_close() {
+        SSH_MSG_DISCONNECT m;
+        m.reason = 11;//SSH_DISCONNECT_BY_APPLICATION;
+        co_await send_message(m);
     }
-    awaitable<void> send_message(auto &s, auto &&m) {
+
+    template <typename T, typename ... Types>
+    using rettype = std::conditional_t<sizeof...(Types) == 0, T, std::variant<T, Types...>>;
+
+    template <typename T>
+    awaitable<T> send_and_expect_message(auto &&m) {
+        co_await send_message(m);
+        co_return co_await expect_packet<T>();
+    }
+    template <typename T>
+    awaitable<T> send_and_expect_channel_message(auto &&m, channel_type chan) {
+        auto lk = co_await am2;
+        co_await send_message(m);
+        co_return co_await expect_channel_message<T>(chan);
+    }
+    template <typename T, typename ... Types> awaitable<rettype<T,Types...>> expect_channel_message(channel_type chan) {
+        //std::println("before lock");
+        auto lk = co_await am;
+        //std::println("after lock");
+        if (!channel_packets[chan].empty()) {
+            auto pkt = channel_packets[chan].front();
+            channel_packets[chan].pop_front();
+            stream skr{pkt};
+            packet &p = skr;
+            message_id &type = skr;
+            if constexpr (sizeof...(Types) == 0) {
+                if (type != T::message_id) {
+                    auto s = std::format("unexpected packet: got {}", (u8)type);
+                    throw std::runtime_error{s};
+                }
+                co_return packet_to_type<T>(pkt);
+            } else {
+                std::variant<T, Types...> v;
+                if (p.payload()->packet_type == T::message_id) {
+                    v = packet_to_type<T>(pkt);
+                } else if (((p.payload()->packet_type == Types::message_id && (v = packet_to_type<Types>(pkt), true)) || ... || false)) {
+                } else {
+                    auto s = std::format("unexpected packet: got {}", (u8)type);
+                    throw std::runtime_error{s};
+                }
+                co_return v;
+            }
+            co_return packet_to_type<T>(pkt);
+        }
+        while (1) {
+            auto pkt = co_await expect_packet(
+                    message_id::SSH_MSG_CHANNEL_OPEN              ,
+                    message_id::SSH_MSG_CHANNEL_OPEN_CONFIRMATION ,
+                    message_id::SSH_MSG_CHANNEL_OPEN_FAILURE      ,
+                    message_id::SSH_MSG_CHANNEL_WINDOW_ADJUST     ,
+                    message_id::SSH_MSG_CHANNEL_DATA              ,
+                    message_id::SSH_MSG_CHANNEL_EXTENDED_DATA     ,
+                    message_id::SSH_MSG_CHANNEL_EOF               ,
+                    message_id::SSH_MSG_CHANNEL_CLOSE             ,
+                    message_id::SSH_MSG_CHANNEL_REQUEST           ,
+                    message_id::SSH_MSG_CHANNEL_SUCCESS           ,
+                    message_id::SSH_MSG_CHANNEL_FAILURE
+            );
+            stream skr{pkt};
+            packet &p = skr;
+            message_id &type = skr;
+            length_type &chan2 = skr;
+            channel_type c = chan2;
+            if (c != chan) {
+                channel_packets[c].emplace_back(std::move(pkt));
+                continue;
+            }
+            if constexpr (sizeof...(Types) == 0) {
+                if (type != T::message_id) {
+                    auto s = std::format("unexpected packet: got {}", (u8)type);
+                    throw std::runtime_error{s};
+                }
+                co_return packet_to_type<T>(pkt);
+            } else {
+                std::variant<T, Types...> v;
+                if (p.payload()->packet_type == T::message_id) {
+                    v = packet_to_type<T>(pkt);
+                } else if (((p.payload()->packet_type == Types::message_id && (v = packet_to_type<Types>(pkt), true)) || ... || false)) {
+                } else {
+                    auto s = std::format("unexpected packet: got {}", (u8)type);
+                    throw std::runtime_error{s};
+                }
+                co_return v;
+            }
+        }
+    }
+    awaitable<void> send_message(auto &&m) {
         send_buffers buffers{ m };
         co_await send(s, buffers);
     }
@@ -946,7 +1060,7 @@ struct ssh2 {
         }
         ++sequence.client_to_server;
     }
-    awaitable<std::string> receive_hello(auto &s) {
+    awaitable<std::string> receive_hello() {
         recvbuf_bytes = co_await s.async_read_some(bytes_concept{recvbuf, sizeof(recvbuf)});
         if (recvbuf_bytes > 35000) {
             throw std::runtime_error{ "too big packet" };
@@ -962,8 +1076,7 @@ struct ssh2 {
         memmove(recvbuf, recvbuf + off, recvbuf_bytes -= off);
         co_return str;
     }
-    //async_mutex am;
-    awaitable<std::string> receive_packet(auto &s) {
+    awaitable<std::string> receive_packet() {
         std::string r;
         if (!use_cipher) {
             auto lensz = sizeof(packet::length);
@@ -986,7 +1099,7 @@ struct ssh2 {
             r.append((char*)recvbuf, p.length);
             ++sequence.server_to_client;
         } else {
-            //co_await am;
+            //auto lk = co_await am;
             auto [sc_len, sc] = std::visit([&](auto &k, auto &ea) { return ea.make_ciphers(k.h_base, k.encryption_key.server_to_client, sequence.server_to_client); }, kex, ea);
             auto lensz = sizeof(packet::length);
             co_await s.async_read(bytes_concept{recvbuf, lensz});
@@ -1012,8 +1125,8 @@ struct ssh2 {
         }
         co_return r;
     }
-    awaitable<std::string> expect_packet(auto &s, auto && ... types) {
-        auto pkt = co_await receive_packet(s);
+    awaitable<std::string> expect_packet(auto && ... types) {
+        auto pkt = co_await receive_packet();
         auto &p = *(packet *)pkt.data();
         if (p.payload()->packet_type == message_id::SSH_MSG_GLOBAL_REQUEST) {
             auto m = packet_to_type<SSH_MSG_GLOBAL_REQUEST>(pkt);
@@ -1027,8 +1140,12 @@ struct ssh2 {
                 throw std::runtime_error{"unimplemented"};
             }
             if (ok) {
-                co_return co_await expect_packet(s, types...);
+                co_return co_await expect_packet(types...);
             }
+        }
+        if (p.payload()->packet_type == message_id::SSH_MSG_DISCONNECT) {
+            auto m = packet_to_type<SSH_MSG_DISCONNECT>(pkt);
+            throw std::runtime_error{std::format("SSH_MSG_DISCONNECT: {}", (std::string&)m.description)};
         }
         if (p.payload()->packet_type == message_id::SSH_MSG_UNIMPLEMENTED) {
             auto m = packet_to_type<SSH_MSG_UNIMPLEMENTED>(pkt);
@@ -1036,11 +1153,11 @@ struct ssh2 {
         }
         if (p.payload()->packet_type == message_id::SSH_MSG_DEBUG) {
             auto m = packet_to_type<SSH_MSG_DEBUG>(pkt);
-            std::println("{}", (std::string&)m.message);
-            co_return co_await expect_packet(s, types...);
+            //std::println("{}", (std::string&)m.message);
+            co_return co_await expect_packet(types...);
         }
         if (p.payload()->packet_type == message_id::SSH_MSG_CHANNEL_WINDOW_ADJUST) {
-            co_return co_await expect_packet(s, types...);
+            co_return co_await expect_packet(types...);
         }
         if (((p.payload()->packet_type == types) || ... || false)) {
             co_return pkt;
@@ -1056,10 +1173,8 @@ struct ssh2 {
         };
         f(types...);
     }
-    template <typename T, typename ... Types>
-    using rettype = std::conditional_t<sizeof...(Types) == 0, T, std::variant<T, Types...>>;
-    template <typename T, typename ... Types> awaitable<rettype<T,Types...>> expect_packet(auto &s) {
-        auto pkt = co_await expect_packet(s, T::message_id, Types::message_id...);
+    template <typename T, typename ... Types> awaitable<rettype<T,Types...>> expect_packet() {
+        auto pkt = co_await expect_packet(T::message_id, Types::message_id...);
         if constexpr (sizeof...(Types) == 0) {
             co_return packet_to_type<T>(pkt);
         } else {
